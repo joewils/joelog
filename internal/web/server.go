@@ -53,6 +53,7 @@ type Dependencies struct {
 	MalwareScanner  malware.Scanner
 	Mailer          MessageSender
 	PublicBaseURL   string
+	Form4473Key     []byte
 	ExposeDevTokens bool
 	SecureCookies   bool
 }
@@ -95,6 +96,9 @@ func NewServer(dependencies Dependencies) http.Handler {
 		mux.Handle("GET /app/dashboard/stats", authHandlers.requireUser(authHandlers.requireTenant(http.HandlerFunc(authHandlers.dashboardStats))))
 		authHandlers.registerInventory(mux)
 		authHandlers.registerReports(mux)
+		if len(dependencies.Form4473Key) == 32 {
+			authHandlers.registerForms4473(mux)
+		}
 		if dependencies.DocumentObjects != nil && dependencies.MalwareScanner != nil {
 			authHandlers.registerDocuments(mux)
 		}

@@ -26,6 +26,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.SecureCookies {
 		t.Fatal("expected development cookies to allow local HTTP")
 	}
+	if len(cfg.Form4473Key) != 32 {
+		t.Fatal("expected development Form 4473 encryption key")
+	}
 }
 
 func TestLoadRejectsInvalidDatabaseSettings(t *testing.T) {
@@ -40,6 +43,7 @@ func TestLoadUsesSecureCookiesOutsideDevelopment(t *testing.T) {
 	t.Setenv("COOKIE_SECURE", "true")
 	t.Setenv("PUBLIC_BASE_URL", "https://app.example.com")
 	t.Setenv("MFA_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	t.Setenv("FORM_4473_ENCRYPTION_KEY", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
 	t.Setenv("SMTP_ADDRESS", "smtp.example.com:587")
 	t.Setenv("SMTP_FROM", "security@example.com")
 	t.Setenv("MALWARE_SCANNER_ADDRESS", "clamav.internal:3310")
@@ -74,6 +78,7 @@ func TestLoadRequiresS3TLSOutsideDevelopment(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("PUBLIC_BASE_URL", "https://app.example.com")
 	t.Setenv("MFA_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	t.Setenv("FORM_4473_ENCRYPTION_KEY", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
 	t.Setenv("SMTP_ADDRESS", "smtp.example.com:587")
 	t.Setenv("SMTP_FROM", "security@example.com")
 	t.Setenv("MALWARE_SCANNER_ADDRESS", "clamav.internal:3310")
@@ -86,5 +91,13 @@ func TestLoadRequiresS3TLSOutsideDevelopment(t *testing.T) {
 	t.Setenv("S3_USE_TLS", "false")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected production S3 TLS requirement")
+	}
+}
+
+func TestLoadRejectsInvalidForm4473EncryptionKey(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("FORM_4473_ENCRYPTION_KEY", "too-short")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid Form 4473 encryption key rejection")
 	}
 }

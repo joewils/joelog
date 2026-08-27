@@ -1,6 +1,6 @@
 # JoeFFL
 
-JoeFFL is an early Go and HTMX multi-tenant firearm inventory and electronic bound-book application. The software includes license profiles, multiple books, contacts with FFL warnings, acquisitions, cloning, dispositions, immutable corrections, inventory search, retained firearm attachments, physical inventory audits, versioned bound-book exports, Code 128 labels, and time-boxed read-only inspector access.
+JoeFFL is an early Go and HTMX multi-tenant firearm inventory and electronic bound-book application. The software includes license profiles, multiple books, contacts with FFL warnings, acquisitions, cloning, dispositions, immutable corrections, inventory search, retained firearm attachments, physical inventory audits, versioned bound-book exports, Code 128 labels, time-boxed read-only inspector access, and an unapproved electronic Form 4473 workflow.
 
 See [PLAN.md](PLAN.md) for the feature inventory, architecture, custom-domain design, security requirements, and delivery milestones.
 
@@ -19,7 +19,7 @@ make dev
 
 Open <http://localhost:8080/app>. On startup, JoeFFL creates and migrates `var/data/control.sqlite`; organization database files are provisioned under `var/data/tenants/` as organizations are created. Regulated tenant records are stored as immutable full-snapshot versions, with database triggers preventing historical updates or deletion and chained audit events written in the same transaction.
 
-Development displays email-verification and password-reset links in the browser and uses confined local object storage plus a development-only malware scanner. Outside development/test, configure `PUBLIC_BASE_URL`, SMTP, a stable `MFA_ENCRYPTION_KEY`, ClamAV, and S3-compatible object storage; startup rejects production configuration that lacks them. Generate the MFA key with `openssl rand -base64 32`. SMTP credentials are optional only when the relay does not require authentication.
+Development displays email-verification and password-reset links in the browser and uses confined local object storage plus a development-only malware scanner. Outside development/test, configure `PUBLIC_BASE_URL`, SMTP, stable and independent `MFA_ENCRYPTION_KEY` and `FORM_4473_ENCRYPTION_KEY` values, ClamAV, and S3-compatible object storage; startup rejects production configuration that lacks them. Generate each key with `openssl rand -base64 32` and do not reuse one key for both purposes. SMTP credentials are optional only when the relay does not require authentication.
 
 Production requires `OBJECT_STORAGE_DRIVER=s3`, `S3_USE_TLS=true`, `S3_ENDPOINT`, credentials, a private `S3_BUCKET` for attachments, and a separate private `S3_BACKUP_BUCKET`. Both buckets must exist at startup and support SSE-S3. Attachment uploads accept only PDF, JPEG, and PNG content up to 10 MB and are published only after a clean ClamAV result. Use bucket policies that deny public access and grant the application only the required object operations.
 
@@ -58,4 +58,4 @@ For remote recovery, download one complete `database-backups/<backup-directory>/
 
 ## Compliance status
 
-JoeFFL is not currently an ATF-compliant electronic record system and must not be used as one. Milestone 3's locally testable export and reconciliation gate is complete, but Milestone 2 remains blocked on review by a firearms-compliance specialist. Milestone 4 software is implemented but remains blocked on independent security review, penetration testing, a production restore drill, and a WCAG 2.2 AA audit. Compliance claims also require current legal review and validated operational procedures described in the plan.
+JoeFFL is not currently an ATF-compliant electronic record system and must not be used as one. The built-in Form 4473 definition is explicitly versioned as an unapproved implementation draft. Milestone 6 software is implemented but remains blocked on independent legal/compliance approval and a dedicated security assessment. Milestone 2 remains blocked on review by a firearms-compliance specialist, and Milestone 4 remains blocked on independent security review, penetration testing, a production restore drill, and a WCAG 2.2 AA audit. Compliance claims also require current legal review and validated operational procedures described in the plan.

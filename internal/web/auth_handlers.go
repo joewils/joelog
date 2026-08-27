@@ -32,6 +32,7 @@ type authHandlers struct {
 	malwareScanner  malware.Scanner
 	mailer          MessageSender
 	publicBaseURL   string
+	form4473Key     []byte
 	exposeDevTokens bool
 	csrf            csrfProtection
 	logger          *slog.Logger
@@ -65,6 +66,7 @@ func newAuthHandlers(templates *template.Template, dependencies Dependencies) *a
 		malwareScanner:  dependencies.MalwareScanner,
 		mailer:          dependencies.Mailer,
 		publicBaseURL:   dependencies.PublicBaseURL,
+		form4473Key:     dependencies.Form4473Key,
 		exposeDevTokens: dependencies.ExposeDevTokens,
 		csrf:            csrfProtection{secureCookies: dependencies.SecureCookies},
 		logger:          dependencies.Logger,

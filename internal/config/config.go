@@ -32,6 +32,7 @@ type Config struct {
 	SecureCookies    bool
 	PublicBaseURL    string
 	MFAEncryptionKey []byte
+	Form4473Key      []byte
 	SMTPAddress      string
 	SMTPUsername     string
 	SMTPPassword     string
@@ -77,6 +78,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	form4473Key, err := loadForm4473EncryptionKey(environment)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
 		Environment:      environment,
@@ -99,6 +104,7 @@ func Load() (Config, error) {
 		SecureCookies:    secureCookies,
 		PublicBaseURL:    strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
 		MFAEncryptionKey: mfaEncryptionKey,
+		Form4473Key:      form4473Key,
 		SMTPAddress:      strings.TrimSpace(os.Getenv("SMTP_ADDRESS")),
 		SMTPUsername:     os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:     os.Getenv("SMTP_PASSWORD"),
@@ -170,6 +176,22 @@ func loadMFAEncryptionKey(environment string) ([]byte, error) {
 	key, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(key) != 32 {
 		return nil, fmt.Errorf("MFA_ENCRYPTION_KEY must be standard base64 encoding of exactly 32 bytes")
+	}
+	return key, nil
+}
+
+func loadForm4473EncryptionKey(environment string) ([]byte, error) {
+	encoded := strings.TrimSpace(os.Getenv("FORM_4473_ENCRYPTION_KEY"))
+	if encoded == "" {
+		if environment != "development" && environment != "test" {
+			return nil, fmt.Errorf("FORM_4473_ENCRYPTION_KEY is required outside development and test")
+		}
+		key := sha256.Sum256([]byte("joeffl-development-only-form-4473-key"))
+		return key[:], nil
+	}
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("FORM_4473_ENCRYPTION_KEY must be standard base64 encoding of exactly 32 bytes")
 	}
 	return key, nil
 }

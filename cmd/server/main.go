@@ -102,6 +102,7 @@ func main() {
 			MalwareScanner:  malwareScanner,
 			Mailer:          mailer,
 			PublicBaseURL:   cfg.PublicBaseURL,
+			Form4473Key:     cfg.Form4473Key,
 			ExposeDevTokens: cfg.ExposeDevTokens,
 			SecureCookies:   cfg.SecureCookies,
 		}),

@@ -565,6 +565,7 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 		DocumentObjects: objectStore,
 		MalwareScanner:  malware.DevelopmentScanner{},
 		PublicBaseURL:   "http://example.com",
+		Form4473Key:     []byte("0123456789abcdef0123456789abcdef"),
 		ExposeDevTokens: true,
 		SecureCookies:   secureCookies,
 	})

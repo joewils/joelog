@@ -1,0 +1,42 @@
+{{define "form-4473-fields"}}
+<fieldset class="space-y-5">
+  <legend class="text-lg font-semibold">Section B · Transferee information</legend>
+  <div class="grid gap-4 md:grid-cols-2">
+    <label class="text-sm font-semibold md:col-span-2">Full legal name<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="full_name" value="{{.Input.Responses.SectionB.FullName}}" maxlength="160"></label>
+    <label class="text-sm font-semibold md:col-span-2">Residence address<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="address" value="{{.Input.Responses.SectionB.Address}}" maxlength="200"></label>
+    <label class="text-sm font-semibold">City<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="city" value="{{.Input.Responses.SectionB.City}}" maxlength="100"></label>
+    <div class="grid grid-cols-[5rem_1fr] gap-3"><label class="text-sm font-semibold">State<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal uppercase" name="state" value="{{.Input.Responses.SectionB.State}}" maxlength="2"></label><label class="text-sm font-semibold">Postal code<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="postal_code" value="{{.Input.Responses.SectionB.PostalCode}}" maxlength="20"></label></div>
+    <label class="text-sm font-semibold">County / parish / borough<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="county" value="{{.Input.Responses.SectionB.County}}" maxlength="100"></label>
+    <label class="text-sm font-semibold">Residence in city limits?<select class="mt-2 w-full border border-zinc-400 bg-white px-3 py-2 font-normal" name="residence_in_city_limits"><option value="">Select</option><option value="yes"{{if eq .Input.Responses.SectionB.ResidenceInCity "yes"}} selected{{end}}>Yes</option><option value="no"{{if eq .Input.Responses.SectionB.ResidenceInCity "no"}} selected{{end}}>No</option><option value="unknown"{{if eq .Input.Responses.SectionB.ResidenceInCity "unknown"}} selected{{end}}>Unknown</option></select></label>
+    <label class="text-sm font-semibold">Date of birth<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" type="date" name="birth_date" value="{{.Input.Responses.SectionB.BirthDate}}"></label>
+    <label class="text-sm font-semibold">Place of birth<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="birth_place" value="{{.Input.Responses.SectionB.BirthPlace}}" maxlength="120"></label>
+    <label class="text-sm font-semibold">Sex<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="sex" value="{{.Input.Responses.SectionB.Sex}}" maxlength="40"></label>
+    <div class="grid grid-cols-2 gap-3"><label class="text-sm font-semibold">Height<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="height" value="{{.Input.Responses.SectionB.Height}}" maxlength="40"></label><label class="text-sm font-semibold">Weight<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="weight" value="{{.Input.Responses.SectionB.Weight}}" maxlength="40"></label></div>
+    <label class="text-sm font-semibold">Citizenship<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="citizenship" value="{{.Input.Responses.SectionB.Citizenship}}" maxlength="120"></label>
+    <label class="text-sm font-semibold">Alien or admission number<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="alien_number" value="{{.Input.Responses.SectionB.AlienNumber}}" maxlength="40"></label>
+    <label class="text-sm font-semibold">Social Security number<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" name="social_security_number" value="{{.Input.Responses.SectionB.SocialSecurity}}" maxlength="20" autocomplete="off"></label>
+    <label class="text-sm font-semibold">UPIN<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" name="upin" value="{{.Input.Responses.SectionB.UPIN}}" maxlength="40"></label>
+    <label class="text-sm font-semibold">Ethnicity<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="ethnicity" value="{{.Input.Responses.SectionB.Ethnicity}}" maxlength="120"></label>
+    <label class="text-sm font-semibold">Race<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="race" value="{{.Input.Responses.SectionB.Race}}" maxlength="120"></label>
+  </div>
+</fieldset>
+
+<fieldset class="space-y-4 border-t border-zinc-300 pt-6">
+  <legend class="text-lg font-semibold">Section B · Eligibility responses</legend>
+  <div class="divide-y divide-zinc-200 border border-zinc-300">
+    {{range .Definition.Questions}}<div class="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_12rem] sm:items-center"><label class="text-sm"><span class="mr-2 font-mono font-semibold">{{.ID}}</span>{{.Prompt}}</label><select class="w-full border border-zinc-400 bg-white px-3 py-2 text-sm" name="answer_{{.ID}}"><option value="">Select</option><option value="yes"{{if eq (index $.Input.Responses.Eligibility .ID) "yes"}} selected{{end}}>Yes</option><option value="no"{{if eq (index $.Input.Responses.Eligibility .ID) "no"}} selected{{end}}>No</option><option value="n/a"{{if eq (index $.Input.Responses.Eligibility .ID) "n/a"}} selected{{end}}>N/A</option></select></div>{{end}}
+  </div>
+  <label class="block text-sm font-semibold">Eligibility notes<textarea class="mt-2 min-h-20 w-full border border-zinc-400 px-3 py-2 font-normal" name="eligibility_notes" maxlength="1000">{{.Input.Responses.SectionB.EligibilityNotes}}</textarea></label>
+</fieldset>
+
+<fieldset class="space-y-5 border-t border-zinc-300 pt-6">
+  <legend class="text-lg font-semibold">Section D · Transferor review</legend>
+  <div class="grid gap-4 md:grid-cols-2">
+    <label class="text-sm font-semibold">Transfer date<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" type="date" name="transfer_date" value="{{.Input.Responses.SectionD.TransferDate}}"></label>
+    <label class="text-sm font-semibold">Transaction type<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="transaction_type" value="{{.Input.Responses.SectionD.TransactionType}}" maxlength="80"></label>
+    <label class="text-sm font-semibold">License profile ID<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" name="license_id" value="{{.Input.Responses.SectionD.LicenseID}}" maxlength="36"></label>
+    <label class="text-sm font-semibold">Permit number<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="permit_number" value="{{.Input.Responses.SectionD.PermitNumber}}" maxlength="100"></label>
+    <label class="text-sm font-semibold md:col-span-2">Transfer exception reason<textarea class="mt-2 min-h-20 w-full border border-zinc-400 px-3 py-2 font-normal" name="transfer_exception_reason" maxlength="500">{{.Input.Responses.SectionD.ExceptionReason}}</textarea></label>
+  </div>
+</fieldset>
+{{end}}

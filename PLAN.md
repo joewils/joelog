@@ -228,11 +228,11 @@ Status as of August 27, 2026:
 | M2 | Bound-book MVP | Blocked | The complete software scope passes: license profiles, categorized books, atomic sequences, contacts and FFL warnings, acquisition/clone/disposition, immutable corrections, managed values, current inventory search/filter/pagination, real dashboard counts, role checks, chained audits, browser workflows, and cross-tenant tests. | Obtain firearms-compliance specialist review of the implemented domain rules and representative ATF workflows. |
 | M3 | Audits and reports | Complete | Snapshot-based physical audits, immutable completed results, queued versioned exports, PDF labels, time-boxed inspector grants, golden fixtures, database reconciliation, browser workflows, and cross-tenant tests pass. | Maintain export fixtures and format versions as reporting requirements evolve. |
 | M4 | Documents and operational hardening | Blocked | Software scope is implemented: retained private attachments, ClamAV scanning, encrypted S3-compatible storage/backup replication, verified SQLite restore, audit verification, 10,000-record performance coverage, zero reachable `govulncheck` findings, and an automated WCAG regression baseline. | Complete an independent security review, penetration test, production restore drill, and WCAG 2.2 AA audit. |
-| M5 | Custom domains | Not started | CNAME verification, TLS, host routing, and session handoff are designed. | Select an edge provider and prototype the complete hostname activation lifecycle. |
-| M6 | Electronic Form 4473 | Not started | Functional, retention, legal-review, and security gates are documented. | Obtain compliance review before finalizing the versioned form schema. |
+| M5 | Custom domains | Skipped | Deferred by product decision; the existing design is retained for possible future implementation. | Revisit after higher-priority regulated workflows are delivered. |
+| M6 | Electronic Form 4473 | Blocked | Software scope is implemented: encrypted versioned responses, immutable firearm snapshots and certifications, NICS event history, corrections, retained documents, role/tenant boundaries, HTTP lifecycle tests, and live desktop/mobile validation pass. The built-in August 2023 structural definition remains explicitly unapproved. | Obtain independent legal/compliance approval of the reviewed definition and workflow, then complete a dedicated security assessment. |
 | M7 | Billing and launch | Not started | Billing, entitlement, onboarding, and launch requirements are documented. | Select a billing provider and define plans only after the regulated-record MVP is validated. |
 
-Status definitions: **Not started** has no implementation work; **In progress** has implementation work but has not passed its exit gate; **Blocked** cannot proceed because a named dependency is unresolved; **Complete** has passed its exit gate. Update the date, evidence, and next checkpoint whenever a milestone changes status.
+Status definitions: **Not started** has no implementation work; **In progress** has implementation work but has not passed its exit gate; **Blocked** cannot proceed because a named dependency is unresolved; **Skipped** is intentionally deferred by product decision; **Complete** has passed its exit gate. Update the date, evidence, and next checkpoint whenever a milestone changes status.
 
 ### Milestone 0: Foundation
 
@@ -312,6 +312,12 @@ Exit gate: custom-domain lifecycle passes automated end-to-end tests and operati
 
 Exit gate: independent legal/compliance approval and a dedicated security assessment. Do not release this milestone behind a generic beta disclaimer.
 
+Software implementation completed August 27, 2026. Each tenant stores immutable form definitions, retained transaction records, append-only encrypted response versions, version-bound firearm snapshots, encrypted signer names, content-hashed certifications, append-only NICS events, and clean supporting-document links. AES-256-GCM associated data binds sensitive values to the tenant, form, version, and purpose; production requires a dedicated `FORM_4473_ENCRYPTION_KEY`. Database triggers reject historical mutation, deletion, version rollback, and invalid lifecycle transitions.
+
+The server-rendered workflow supports incomplete drafts, multiple on-hand firearms and PMF indicators, transferee certification, ordered NICS results or exemptions, transferor finalization, owner/admin signed corrections, retained voiding, and supporting documents. Domain authorization and tenant-bound stores enforce write roles, guest denial, active-form firearm exclusivity, and cross-tenant isolation. The built-in `atf-4473-2023-08-unapproved-v1` definition contains only structurally verified question identifiers and concise implementation labels; it is stored and displayed as a draft and is not represented as official wording.
+
+Migration, domain, and HTTP tests cover encryption at rest, certification ordering, finalization prerequisites, immutable correction history, database triggers, audit-chain verification, CSRF, role denial, multiple-firearm parsing, and cross-tenant lookups. `make check`, signed release builds, the full race suite, dependency and vulnerability scans, editor diagnostics, and axe regression checks pass. A live Chromium walkthrough completed registration, organization and inventory setup, a two-firearm PMF transaction, both certifications, NICS proceed history, finalization, and responsive validation at desktop and 390-pixel mobile widths without page-level overflow. M6 remains blocked because software validation cannot replace its independent legal/compliance approval or dedicated security-assessment exit gates.
+
 ### Milestone 7: Billing and launch
 
 - Plans, trials, subscriptions, invoices, cancellation, grace periods, and webhook reconciliation.
@@ -334,6 +340,6 @@ Exit gate: production readiness review and documented out-of-business/export pro
 ## 12. Immediate Backlog
 
 1. Finalize the product name, primary platform domain, supported FFL types, and launch jurisdiction.
-2. Complete control-database repositories and edge integration for custom domains in M5.
-3. Create the first vertical slice: add a book, acquire a firearm, view on-hand inventory, correct a record, and inspect the audit trail.
-4. Engage firearms-compliance counsel before locking the acquisition/disposition schema or starting Form 4473.
+2. Obtain firearms-compliance specialist review for the M2 bound-book workflow.
+3. Obtain independent legal/compliance approval for the versioned M6 form definition and transaction lifecycle.
+4. Complete the M4 and M6 independent security assessments before regulated use.
