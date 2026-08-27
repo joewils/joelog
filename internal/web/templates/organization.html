@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Create organization | JoeFFL</title>
+  <title>Create collection | JoeLog</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
@@ -12,23 +12,23 @@
 </head>
 <body class="min-h-screen bg-stone-100 font-sans text-zinc-950 antialiased">
   <main class="mx-auto max-w-2xl px-5 py-12">
-    <a class="font-mono text-lg font-semibold" href="/app">JoeFFL</a>
-    <h1 class="mt-8 text-3xl font-semibold">Create your organization</h1>
-    <p class="mt-2 text-zinc-600">This creates an isolated database for your organization's records.</p>
+    <a class="font-serif text-2xl font-semibold" href="/app">JoeLog</a>
+    <h1 class="mt-8 text-3xl font-semibold">Create your collection</h1>
+    <p class="mt-2 text-zinc-600">Give your firearm collection a private record and an isolated storage boundary.</p>
     <section class="mt-8 border border-zinc-300 bg-white p-6 shadow-[6px_6px_0_#18181b] sm:p-8">
       {{if .Error}}<p class="mb-5 border-l-4 border-red-600 bg-red-50 p-3 text-sm text-red-900" role="alert">{{.Error}}</p>{{end}}
       <form method="post" action="/organizations" class="space-y-5">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <label class="block text-sm font-semibold">Organization name
+        <label class="block text-sm font-semibold">Collection name
           <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="display_name" value="{{.DisplayName}}" required maxlength="120">
         </label>
-        <label class="block text-sm font-semibold">Platform slug
+        <label class="block text-sm font-semibold">Collection slug
           <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" name="slug" value="{{.Slug}}" required minlength="3" maxlength="63" pattern="[a-z0-9]+(?:-[a-z0-9]+)*">
         </label>
         <label class="block text-sm font-semibold">Time zone
           <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="time_zone" value="{{.TimeZone}}" required>
         </label>
-        <button class="border border-zinc-950 bg-amber-400 px-4 py-3 font-semibold shadow-[3px_3px_0_#18181b]" type="submit">Create organization</button>
+        <button class="border border-zinc-950 bg-amber-400 px-4 py-3 font-semibold shadow-[3px_3px_0_#18181b]" type="submit">Create collection</button>
       </form>
     </section>
   </main>

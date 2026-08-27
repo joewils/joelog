@@ -6,7 +6,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}} | JoeFFL</title>
+  <title>{{.Title}} | JoeLog</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
@@ -15,9 +15,9 @@
 <body class="min-h-screen bg-stone-100 font-sans text-zinc-950 antialiased">
   <main class="mx-auto grid min-h-screen max-w-6xl items-center gap-10 px-5 py-10 lg:grid-cols-[1fr_26rem]">
     <section>
-      <a class="font-mono text-lg font-semibold text-zinc-950" href="/">JoeFFL</a>
+      <a class="font-serif text-2xl font-semibold text-zinc-950" href="/">JoeLog</a>
       <h1 class="mt-8 max-w-xl text-4xl font-semibold leading-tight sm:text-5xl">{{.Title}}</h1>
-      <p class="mt-4 max-w-lg text-zinc-600">Secure access to your organization's firearm inventory and bound books.</p>
+      <p class="mt-4 max-w-lg text-zinc-600">Secure access to your private firearm collections and the people you trust with them.</p>
     </section>
     <section class="border border-zinc-300 bg-white p-6 shadow-[6px_6px_0_#18181b] sm:p-8">
       {{if .Error}}<p class="mb-5 border-l-4 border-red-600 bg-red-50 p-3 text-sm text-red-900" role="alert">{{.Error}}</p>{{end}}

@@ -25,6 +25,22 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+func TestWelcomePage(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	response := httptest.NewRecorder()
+
+	testServer(nil).ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d", http.StatusOK, response.Code)
+	}
+	for _, content := range []string{"JoeLog", "Personal firearm collections", "family and close friends", "Data encryption", "Privacy", "Role-based access", "Logical tenant isolation"} {
+		if !strings.Contains(response.Body.String(), content) {
+			t.Fatalf("expected welcome page to contain %q", content)
+		}
+	}
+}
+
 func TestDashboardIncludesHTMXStats(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/app", nil)
 	response := httptest.NewRecorder()

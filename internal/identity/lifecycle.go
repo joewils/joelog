@@ -188,7 +188,7 @@ func (service *AuthService) BeginMFAEnrollment(ctx context.Context, userID, curr
 	if confirmedAt.Valid {
 		return MFAEnrollment{}, ErrMFAAlreadyEnabled
 	}
-	key, err := totp.Generate(totp.GenerateOpts{Issuer: "JoeFFL", AccountName: email})
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: "JoeLog", AccountName: email})
 	if err != nil {
 		return MFAEnrollment{}, fmt.Errorf("generate TOTP secret: %w", err)
 	}

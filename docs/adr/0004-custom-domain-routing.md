@@ -5,7 +5,7 @@
 
 ## Context
 
-Organizations can register a hostname and point a CNAME to JoeFFL. Routing an unverified or stale hostname risks tenant confusion and dangling-domain takeover.
+Collections can register a hostname and point a CNAME to JoeLog. Routing an unverified or stale hostname risks tenant confusion and dangling-domain takeover.
 
 ## Decision
 

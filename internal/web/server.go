@@ -75,7 +75,10 @@ func NewServer(dependencies Dependencies) http.Handler {
 			http.NotFound(response, request)
 			return
 		}
-		http.Redirect(response, request, "/app", http.StatusSeeOther)
+		response.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := templates.ExecuteTemplate(response, "welcome", nil); err != nil {
+			http.Error(response, "render welcome page", http.StatusInternalServerError)
+		}
 	})
 	dashboardHandler := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.Header().Set("Content-Type", "text/html; charset=utf-8")

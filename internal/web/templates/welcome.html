@@ -1,0 +1,124 @@
+{{define "welcome"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="JoeLog is a private home for personal firearm collections shared with family and trusted friends.">
+  <title>JoeLog | Your firearm collection, responsibly documented</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="min-h-screen bg-claude-bg font-sans text-claude-text antialiased">
+  <header class="border-b border-claude-border bg-claude-bg">
+    <div class="mx-auto flex h-18 max-w-7xl items-center justify-between px-5 sm:px-8">
+      <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
+      <nav class="flex items-center gap-3 text-sm font-semibold" aria-label="Account navigation">
+        <a class="px-3 py-2 text-claude-muted hover:text-claude-text" href="/login">Sign in</a>
+        <a class="rounded border border-claude-accent bg-claude-accent px-4 py-2 text-claude-dark-bg hover:border-claude-accent-hover hover:bg-claude-accent-hover hover:text-white" href="/register">Start a collection</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="relative isolate min-h-[70svh] overflow-hidden border-b border-[#3d3a33] bg-claude-dark-bg text-claude-dark-text">
+      <div class="absolute inset-y-0 right-0 hidden w-[48%] border-l border-white/10 lg:block" aria-hidden="true">
+        <div class="flex h-16 items-center justify-between border-b border-white/10 px-8 text-xs uppercase text-claude-dark-muted">
+          <span>Family firearm collection</span><span>42 records</span>
+        </div>
+        <div class="grid grid-cols-[5rem_1fr_8rem] border-b border-white/10 px-8 py-5 text-xs uppercase text-claude-dark-muted">
+          <span>Acquired</span><span>Firearm</span><span>Access</span>
+        </div>
+        <div class="grid grid-cols-[5rem_1fr_8rem] items-center border-b border-white/10 px-8 py-6">
+          <span class="font-mono text-sm text-claude-dark-muted">1968</span><span class="font-serif text-xl">Winchester Model 70</span><span class="text-sm text-claude-dark-muted">Family</span>
+        </div>
+        <div class="grid grid-cols-[5rem_1fr_8rem] items-center border-b border-white/10 px-8 py-6">
+          <span class="font-mono text-sm text-claude-dark-muted">1987</span><span class="font-serif text-xl">Remington 870 Wingmaster</span><span class="text-sm text-claude-dark-muted">Mara, Joel</span>
+        </div>
+        <div class="grid grid-cols-[5rem_1fr_8rem] items-center border-b border-white/10 px-8 py-6">
+          <span class="font-mono text-sm text-claude-dark-muted">2004</span><span class="font-serif text-xl">Ruger No. 1</span><span class="text-sm text-claude-dark-muted">Private</span>
+        </div>
+        <div class="grid grid-cols-[5rem_1fr_8rem] items-center border-b border-white/10 px-8 py-6">
+          <span class="font-mono text-sm text-claude-dark-muted">2021</span><span class="font-serif text-xl">Browning Buck Mark</span><span class="text-sm text-claude-dark-muted">Range group</span>
+        </div>
+      </div>
+
+      <div class="relative mx-auto flex min-h-[70svh] max-w-7xl items-center px-5 py-16 sm:px-8 lg:pr-[52%]">
+        <div class="max-w-2xl">
+          <p class="mb-5 text-xs font-semibold uppercase text-claude-accent">Personal firearm collections</p>
+          <h1 class="text-6xl leading-[0.9] text-white sm:text-7xl lg:text-8xl">JoeLog</h1>
+          <p class="mt-7 max-w-xl font-serif text-2xl leading-snug text-claude-dark-text sm:text-3xl">The private record of the firearms you own, their history, and who you trust with access.</p>
+          <p class="mt-5 max-w-lg text-base leading-7 text-claude-dark-muted">Catalog firearm details, acquisitions, provenance, and supporting documents. Invite family and close friends without exposing your collection publicly.</p>
+          <div class="mt-8 flex flex-wrap gap-3">
+            <a class="rounded border border-claude-accent bg-claude-accent px-5 py-3 font-semibold text-claude-dark-bg hover:border-claude-accent-hover hover:bg-claude-accent-hover hover:text-white" href="/register">Start your collection</a>
+            <a class="rounded border border-white/30 px-5 py-3 font-semibold text-white hover:border-white hover:bg-white/10" href="#trust">How privacy works</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="border-b border-claude-border bg-claude-sidebar py-20">
+      <div class="mx-auto grid max-w-7xl gap-12 px-5 sm:px-8 lg:grid-cols-[0.8fr_1.2fr]">
+        <div>
+          <p class="text-xs font-semibold uppercase text-claude-accent-hover">A circle, not a crowd</p>
+          <h2 class="mt-4 max-w-md font-serif text-4xl font-medium leading-tight sm:text-5xl">Keep the history with every firearm.</h2>
+        </div>
+        <div class="grid gap-px border-y border-claude-border bg-claude-border sm:grid-cols-3">
+          <div class="bg-claude-sidebar py-6 sm:px-6"><p class="font-serif text-xl">Record</p><p class="mt-3 text-sm leading-6 text-claude-muted">Track manufacturer, model, serial number, caliber, acquisition details, provenance, and documents.</p></div>
+          <div class="bg-claude-sidebar py-6 sm:px-6"><p class="font-serif text-xl">Share</p><p class="mt-3 text-sm leading-6 text-claude-muted">Invite family, trusted friends, or an inspector and give each person only the access they need.</p></div>
+          <div class="bg-claude-sidebar py-6 sm:px-6"><p class="font-serif text-xl">Preserve</p><p class="mt-3 text-sm leading-6 text-claude-muted">Maintain durable firearm history, supporting files, audit trails, and restorable backups.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="trust" class="bg-claude-bg py-20 sm:py-24">
+      <div class="mx-auto max-w-7xl px-5 sm:px-8">
+        <div class="max-w-2xl">
+          <p class="text-xs font-semibold uppercase text-claude-accent-hover">Privacy by architecture</p>
+          <h2 class="mt-4 font-serif text-4xl font-medium leading-tight sm:text-5xl">Trust is part of the structure.</h2>
+          <p class="mt-5 text-base leading-7 text-claude-muted">JoeLog is designed for private firearm records and small trusted groups, with boundaries enforced below the interface.</p>
+        </div>
+        <div class="mt-12 grid border-t border-claude-border md:grid-cols-2 lg:grid-cols-4">
+          <article class="border-b border-claude-border py-7 md:pr-7 lg:border-r">
+            <p class="font-mono text-xs text-claude-accent-hover">01</p>
+            <h3 class="mt-4 font-serif text-2xl">Data encryption</h3>
+            <p class="mt-3 text-sm leading-6 text-claude-muted">Sensitive identity and regulated form values use dedicated encryption controls. Production files and backups require encrypted private storage.</p>
+          </article>
+          <article class="border-b border-claude-border py-7 md:border-l md:pl-7 lg:border-l-0 lg:border-r lg:px-7">
+            <p class="font-mono text-xs text-claude-accent-hover">02</p>
+            <h3 class="mt-4 font-serif text-2xl">Privacy</h3>
+            <p class="mt-3 text-sm leading-6 text-claude-muted">No public profiles or firearm collection discovery. Host-scoped sessions, CSRF protection, and private object storage keep access deliberate.</p>
+          </article>
+          <article class="border-b border-claude-border py-7 md:pr-7 lg:border-r lg:px-7">
+            <p class="font-mono text-xs text-claude-accent-hover">03</p>
+            <h3 class="mt-4 font-serif text-2xl">Role-based access</h3>
+            <p class="mt-3 text-sm leading-6 text-claude-muted">Owner, admin, collaborator, guest, and inspector roles limit who can manage people, edit records, or simply look.</p>
+          </article>
+          <article class="border-b border-claude-border py-7 md:border-l md:pl-7 lg:border-l-0 lg:pl-7">
+            <p class="font-mono text-xs text-claude-accent-hover">04</p>
+            <h3 class="mt-4 font-serif text-2xl">Logical tenant isolation</h3>
+            <p class="mt-3 text-sm leading-6 text-claude-muted">Each collection's records live behind a dedicated database boundary. Membership is verified before that collection is opened.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="border-y border-claude-border bg-claude-user-bubble py-16">
+      <div class="mx-auto flex max-w-7xl flex-col gap-7 px-5 sm:px-8 lg:flex-row lg:items-center lg:justify-between">
+        <div><p class="font-serif text-3xl sm:text-4xl">Give your firearm collection a lasting record.</p><p class="mt-2 text-claude-muted">Private by default. Shared on your terms.</p></div>
+        <a class="w-fit rounded border border-claude-accent bg-claude-accent px-5 py-3 font-semibold text-claude-dark-bg hover:border-claude-accent-hover hover:bg-claude-accent-hover hover:text-white" href="/register">Create a JoeLog account</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="bg-claude-bg py-8">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 text-sm text-claude-muted sm:px-8">
+      <p><span class="font-serif text-lg text-claude-text">JoeLog</span> &middot; Document responsibly.</p>
+      <a class="font-semibold hover:text-claude-text" href="/login">Open your collection</a>
+    </div>
+  </footer>
+</body>
+</html>
+{{end}}

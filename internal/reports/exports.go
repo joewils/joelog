@@ -412,7 +412,7 @@ func encodeBoundBookPDF(export BoundBookExport) ([]byte, error) {
 	pdf.SetTitle("Bound Book - "+export.BookName, false)
 	pdf.AddPage()
 	pdf.SetFont("Helvetica", "B", 18)
-	pdf.CellFormat(0, 10, "JOEFFL BOUND BOOK EXPORT v1", "", 1, "L", false, 0, "")
+	pdf.CellFormat(0, 10, "JOELOG BOUND BOOK EXPORT v1", "", 1, "L", false, 0, "")
 	pdf.SetFont("Helvetica", "", 10)
 	pdf.CellFormat(0, 6, export.BookName+" | "+export.LicenseName+" | "+export.LicenseNumber, "", 1, "L", false, 0, "")
 	pdf.Ln(3)

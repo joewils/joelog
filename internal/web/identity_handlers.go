@@ -140,7 +140,7 @@ func (handlers *authHandlers) requestPasswordReset(response http.ResponseWriter,
 	if err == nil && reset.Token != "" {
 		resetURL := handlers.publicBaseURL + "/reset-password/" + reset.Token
 		if handlers.mailer != nil {
-			err = handlers.mailer.Send(request.Context(), strings.ToLower(strings.TrimSpace(request.PostFormValue("email"))), "Reset your JoeFFL password", "Open this link to reset your password:\n\n"+resetURL)
+			err = handlers.mailer.Send(request.Context(), strings.ToLower(strings.TrimSpace(request.PostFormValue("email"))), "Reset your JoeLog password", "Open this link to reset your password:\n\n"+resetURL)
 		}
 		if handlers.exposeDevTokens {
 			developmentURL = "/reset-password/" + reset.Token
@@ -243,7 +243,7 @@ func (handlers *authHandlers) deliverEmailVerification(ctx context.Context, user
 	}
 	verificationURL := handlers.publicBaseURL + "/verify-email/confirm/" + verification.Token
 	if handlers.mailer != nil {
-		if err := handlers.mailer.Send(ctx, user.Email, "Verify your JoeFFL email", "Open this link to verify your email address:\n\n"+verificationURL); err != nil {
+		if err := handlers.mailer.Send(ctx, user.Email, "Verify your JoeLog email", "Open this link to verify your email address:\n\n"+verificationURL); err != nil {
 			return "", err
 		}
 	} else if !handlers.exposeDevTokens {

@@ -1,8 +1,8 @@
-# JoeFFL Implementation Plan
+# JoeLog Implementation Plan
 
 ## 1. Product Goal
 
-Build a multi-tenant web application for firearm inventory and electronic bound-book management. Organizations can manage one or more FFL books, invite collaborators and guests, and serve the application from either a platform subdomain or a verified custom hostname.
+Build a private multi-tenant web application for personal firearm collections shared among family and trusted friends, with firearm inventory and electronic bound-book management. Collection owners can invite collaborators and guests, manage one or more FFL books when needed, and serve the application from either a platform subdomain or a verified custom hostname.
 
 The application must preserve a complete, reviewable history of regulated records. It must not be marketed as ATF compliant until qualified counsel and an independent assessor verify the implemented workflows against the current regulations and rulings.
 
@@ -41,7 +41,7 @@ Source reviewed on August 27, 2026: [Logbooks for Guns features](https://www.log
 - Cloud access from common desktop and mobile browsers.
 - Recurring billing, payment method management, invoices, and cancellation.
 
-### JoeFFL-specific additions
+### JoeLog-specific additions
 
 - Organization-based multi-tenancy with strict data isolation.
 - Owner, administrator, collaborator, guest, and inspector roles.

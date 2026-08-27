@@ -5,7 +5,7 @@
 
 ## Context
 
-JoeFFL is multi-tenant and stores regulated records. SQLite has no row-level security, and a shared database would make every query responsible for tenant filtering.
+JoeLog is multi-tenant and stores private firearm collection and regulated records. SQLite has no row-level security, and a shared database would make every query responsible for tenant filtering.
 
 ## Decision
 

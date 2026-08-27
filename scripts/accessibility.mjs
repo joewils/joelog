@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 
-const pages = ["/login", "/register", "/forgot-password"];
+const pages = ["/", "/login", "/register", "/forgot-password"];
 const root = await mkdtemp(join(tmpdir(), "joeffl-a11y-"));
 const port = await availablePort();
 const baseURL = `http://127.0.0.1:${port}`;
