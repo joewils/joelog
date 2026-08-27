@@ -1,0 +1,540 @@
+package inventory
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+var (
+	ErrBookNotFound    = errors.New("bound book not found")
+	ErrContactNotFound = errors.New("contact not found")
+	ErrRecordNotFound  = errors.New("firearm record not found")
+	ErrAlreadyDisposed = errors.New("firearm is already disposed")
+)
+
+type AcquisitionInput struct {
+	BookID               string
+	SerialNumber         string
+	Manufacturer         string
+	Importer             string
+	Model                string
+	Caliber              string
+	FirearmType          string
+	AcquisitionDate      string
+	AcquisitionContactID string
+	PurchasePriceCents   *int64
+}
+
+type DispositionInput struct {
+	RecordID             string
+	DispositionDate      string
+	DispositionContactID string
+	SalePriceCents       *int64
+}
+
+type CorrectionInput struct {
+	RecordID             string
+	Reason               string
+	SerialNumber         string
+	Manufacturer         string
+	Importer             string
+	Model                string
+	Caliber              string
+	FirearmType          string
+	AcquisitionDate      string
+	AcquisitionContactID string
+	PurchasePriceCents   *int64
+}
+
+type Record struct {
+	ID                     string
+	BookID                 string
+	BookName               string
+	RecordNumber           int64
+	Status                 string
+	Version                int64
+	ChangeKind             string
+	ChangeReason           string
+	SerialNumber           string
+	Manufacturer           string
+	Importer               string
+	Model                  string
+	Caliber                string
+	FirearmType            string
+	AcquisitionDate        string
+	AcquisitionContactID   string
+	AcquisitionContactName string
+	PurchasePriceCents     *int64
+	DispositionDate        string
+	DispositionContactID   string
+	DispositionContactName string
+	SalePriceCents         *int64
+	CreatedAt              string
+}
+
+type RecordVersion struct {
+	Record
+	SupersedesVersion int64
+	CreatedByUserID   string
+}
+
+func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Record, error) {
+	if !service.role.CanWriteInventory() {
+		return Record{}, ErrForbidden
+	}
+	normalized, err := normalizeAcquisitionInput(input)
+	if err != nil {
+		return Record{}, err
+	}
+	recordID, err := uuid.NewV7()
+	if err != nil {
+		return Record{}, fmt.Errorf("generate firearm record ID: %w", err)
+	}
+	tx, err := service.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return Record{}, fmt.Errorf("begin acquisition: %w", err)
+	}
+	defer tx.Rollback()
+	if exists, err := activeBookExists(ctx, tx, normalized.BookID); err != nil {
+		return Record{}, err
+	} else if !exists {
+		return Record{}, ErrBookNotFound
+	}
+	if exists, err := contactExists(ctx, tx, normalized.AcquisitionContactID); err != nil {
+		return Record{}, err
+	} else if !exists {
+		return Record{}, ErrContactNotFound
+	}
+	var recordNumber int64
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE book_sequences SET next_record_number = next_record_number + 1
+		WHERE book_id = ? RETURNING next_record_number - 1
+	`, normalized.BookID).Scan(&recordNumber); err != nil {
+		return Record{}, fmt.Errorf("allocate bound book record number: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO firearm_records (id, book_id, record_number, status, current_version, created_by_user_id)
+		VALUES (?, ?, ?, 'on_hand', 1, ?)
+	`, recordID.String(), normalized.BookID, recordNumber, service.actorID); err != nil {
+		return Record{}, fmt.Errorf("create firearm record: %w", err)
+	}
+	if err := insertRecordVersion(ctx, tx, recordVersionInput{
+		RecordID: recordID.String(), Version: 1, ChangeKind: "acquisition",
+		AcquisitionInput: normalized, CreatedByUserID: service.actorID,
+	}); err != nil {
+		return Record{}, err
+	}
+	if err := service.upsertManagedValues(ctx, tx, normalized); err != nil {
+		return Record{}, err
+	}
+	if err := service.appendAudit(ctx, tx, "firearm.acquired", "firearm", recordID.String(), map[string]any{
+		"book_id": normalized.BookID, "record_number": recordNumber, "serial_number": normalized.SerialNumber,
+	}); err != nil {
+		return Record{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Record{}, fmt.Errorf("commit acquisition: %w", err)
+	}
+	return service.RecordByID(ctx, recordID.String())
+}
+
+func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Record, error) {
+	if !service.role.CanWriteInventory() {
+		return Record{}, ErrForbidden
+	}
+	recordID, dispositionDate, contactID, err := normalizeDispositionInput(input)
+	if err != nil {
+		return Record{}, err
+	}
+	tx, err := service.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return Record{}, fmt.Errorf("begin disposition: %w", err)
+	}
+	defer tx.Rollback()
+	current, err := loadCurrentRecord(ctx, tx, recordID)
+	if err != nil {
+		return Record{}, err
+	}
+	if current.Status == "disposed" {
+		return Record{}, ErrAlreadyDisposed
+	}
+	if dateBefore(dispositionDate, current.AcquisitionDate) {
+		return Record{}, errors.New("disposition date must not precede acquisition date")
+	}
+	if exists, err := contactExists(ctx, tx, contactID); err != nil {
+		return Record{}, err
+	} else if !exists {
+		return Record{}, ErrContactNotFound
+	}
+	nextVersion := current.Version + 1
+	if err := insertRecordVersion(ctx, tx, recordVersionInput{
+		RecordID: recordID, Version: nextVersion, ChangeKind: "disposition", SupersedesVersion: current.Version,
+		AcquisitionInput: acquisitionFromRecord(current), DispositionDate: dispositionDate,
+		DispositionContactID: contactID, SalePriceCents: input.SalePriceCents, CreatedByUserID: service.actorID,
+	}); err != nil {
+		return Record{}, err
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE firearm_records SET status = 'disposed', current_version = ?
+		WHERE id = ? AND status = 'on_hand' AND current_version = ?
+	`, nextVersion, recordID, current.Version)
+	if err != nil {
+		return Record{}, fmt.Errorf("mark firearm disposed: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		return Record{}, ErrAlreadyDisposed
+	}
+	if err := service.appendAudit(ctx, tx, "firearm.disposed", "firearm", recordID, map[string]any{
+		"contact_id": contactID, "disposition_date": dispositionDate, "version": nextVersion,
+	}); err != nil {
+		return Record{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Record{}, fmt.Errorf("commit disposition: %w", err)
+	}
+	return service.RecordByID(ctx, recordID)
+}
+
+func (service *Service) Correct(ctx context.Context, input CorrectionInput) (Record, error) {
+	if !service.role.CanWriteInventory() {
+		return Record{}, ErrForbidden
+	}
+	recordID, reason, normalized, err := normalizeCorrectionInput(input)
+	if err != nil {
+		return Record{}, err
+	}
+	tx, err := service.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return Record{}, fmt.Errorf("begin firearm correction: %w", err)
+	}
+	defer tx.Rollback()
+	current, err := loadCurrentRecord(ctx, tx, recordID)
+	if err != nil {
+		return Record{}, err
+	}
+	if current.Status == "disposed" && dateBefore(current.DispositionDate, normalized.AcquisitionDate) {
+		return Record{}, errors.New("acquisition date must not follow disposition date")
+	}
+	if exists, err := contactExists(ctx, tx, normalized.AcquisitionContactID); err != nil {
+		return Record{}, err
+	} else if !exists {
+		return Record{}, ErrContactNotFound
+	}
+	nextVersion := current.Version + 1
+	if err := insertRecordVersion(ctx, tx, recordVersionInput{
+		RecordID: recordID, Version: nextVersion, ChangeKind: "correction", ChangeReason: reason,
+		SupersedesVersion: current.Version, AcquisitionInput: normalized,
+		DispositionDate: current.DispositionDate, DispositionContactID: current.DispositionContactID,
+		SalePriceCents: current.SalePriceCents, CreatedByUserID: service.actorID,
+	}); err != nil {
+		return Record{}, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE firearm_records SET current_version = ? WHERE id = ? AND current_version = ?`, nextVersion, recordID, current.Version)
+	if err != nil {
+		return Record{}, fmt.Errorf("advance corrected firearm version: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		return Record{}, errors.New("firearm record changed during correction")
+	}
+	if err := service.upsertManagedValues(ctx, tx, normalized); err != nil {
+		return Record{}, err
+	}
+	if err := service.appendAudit(ctx, tx, "firearm.corrected", "firearm", recordID, map[string]any{
+		"new_version": nextVersion, "previous_version": current.Version, "reason": reason,
+	}); err != nil {
+		return Record{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Record{}, fmt.Errorf("commit firearm correction: %w", err)
+	}
+	return service.RecordByID(ctx, recordID)
+}
+
+func (service *Service) CloneTemplate(ctx context.Context, recordID string) (AcquisitionInput, error) {
+	record, err := service.RecordByID(ctx, recordID)
+	if err != nil {
+		return AcquisitionInput{}, err
+	}
+	return AcquisitionInput{
+		BookID: record.BookID, Manufacturer: record.Manufacturer, Importer: record.Importer,
+		Model: record.Model, Caliber: record.Caliber, FirearmType: record.FirearmType,
+	}, nil
+}
+
+func (service *Service) RecordByID(ctx context.Context, recordID string) (Record, error) {
+	recordID, err := canonicalUUID(recordID, "firearm record ID")
+	if err != nil {
+		return Record{}, err
+	}
+	return loadCurrentRecord(ctx, service.store.DB(), recordID)
+}
+
+func (service *Service) RecordHistory(ctx context.Context, recordID string) ([]RecordVersion, error) {
+	recordID, err := canonicalUUID(recordID, "firearm record ID")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := service.store.DB().QueryContext(ctx, recordSelect+`
+		WHERE records.id = ?
+		ORDER BY versions.version DESC
+	`, recordID)
+	if err != nil {
+		return nil, fmt.Errorf("query firearm history: %w", err)
+	}
+	defer rows.Close()
+	history := make([]RecordVersion, 0)
+	for rows.Next() {
+		var version RecordVersion
+		if err := scanRecord(rows, &version.Record, &version.SupersedesVersion, &version.CreatedByUserID); err != nil {
+			return nil, fmt.Errorf("scan firearm history: %w", err)
+		}
+		history = append(history, version)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate firearm history: %w", err)
+	}
+	if len(history) == 0 {
+		return nil, ErrRecordNotFound
+	}
+	return history, nil
+}
+
+type recordQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func loadCurrentRecord(ctx context.Context, queryer recordQueryer, recordID string) (Record, error) {
+	row := queryer.QueryRowContext(ctx, recordSelect+`
+		WHERE records.id = ? AND versions.version = records.current_version
+	`, recordID)
+	var record Record
+	var supersedesVersion int64
+	var createdByUserID string
+	if err := scanRecord(row, &record, &supersedesVersion, &createdByUserID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Record{}, ErrRecordNotFound
+		}
+		return Record{}, fmt.Errorf("load current firearm record: %w", err)
+	}
+	return record, nil
+}
+
+type recordScanner interface {
+	Scan(...any) error
+}
+
+func scanRecord(scanner recordScanner, record *Record, supersedesVersion *int64, createdByUserID *string) error {
+	return scanner.Scan(
+		&record.ID, &record.BookID, &record.BookName, &record.RecordNumber, &record.Status,
+		&record.Version, &record.ChangeKind, &record.ChangeReason, supersedesVersion,
+		&record.SerialNumber, &record.Manufacturer, &record.Importer, &record.Model,
+		&record.Caliber, &record.FirearmType, &record.AcquisitionDate,
+		&record.AcquisitionContactID, &record.AcquisitionContactName, &record.PurchasePriceCents,
+		&record.DispositionDate, &record.DispositionContactID, &record.DispositionContactName,
+		&record.SalePriceCents, createdByUserID, &record.CreatedAt,
+	)
+}
+
+const recordSelect = `
+	SELECT records.id, records.book_id, books.display_name, records.record_number, records.status,
+	       versions.version, versions.change_kind, COALESCE(versions.change_reason, ''),
+	       COALESCE(versions.supersedes_version, 0), versions.serial_number,
+	       versions.manufacturer, COALESCE(versions.importer, ''), versions.model,
+	       versions.caliber, versions.firearm_type, versions.acquisition_date,
+	       versions.acquisition_contact_id, acquisition_contacts.display_name,
+	       versions.purchase_price_cents, COALESCE(versions.disposition_date, ''),
+	       COALESCE(versions.disposition_contact_id, ''), COALESCE(disposition_contacts.display_name, ''),
+	       versions.sale_price_cents, versions.created_by_user_id, versions.created_at
+	FROM firearm_records records
+	JOIN bound_books books ON books.id = records.book_id
+	JOIN firearm_record_versions versions ON versions.firearm_id = records.id
+	JOIN contacts acquisition_contacts ON acquisition_contacts.id = versions.acquisition_contact_id
+	LEFT JOIN contacts disposition_contacts ON disposition_contacts.id = versions.disposition_contact_id
+`
+
+type recordVersionInput struct {
+	RecordID          string
+	Version           int64
+	ChangeKind        string
+	ChangeReason      string
+	SupersedesVersion int64
+	AcquisitionInput
+	DispositionDate      string
+	DispositionContactID string
+	SalePriceCents       *int64
+	CreatedByUserID      string
+}
+
+func insertRecordVersion(ctx context.Context, tx *sql.Tx, input recordVersionInput) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO firearm_record_versions (
+			firearm_id, version, change_kind, change_reason, supersedes_version,
+			serial_number, manufacturer, importer, model, caliber, firearm_type,
+			acquisition_date, acquisition_contact_id, purchase_price_cents,
+			disposition_date, disposition_contact_id, sale_price_cents, created_by_user_id
+		) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, 0), ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)
+	`, input.RecordID, input.Version, input.ChangeKind, input.ChangeReason, input.SupersedesVersion,
+		input.SerialNumber, input.Manufacturer, input.Importer, input.Model, input.Caliber, input.FirearmType,
+		input.AcquisitionDate, input.AcquisitionContactID, nullableCents(input.PurchasePriceCents),
+		input.DispositionDate, input.DispositionContactID, nullableCents(input.SalePriceCents), input.CreatedByUserID)
+	if err != nil {
+		return fmt.Errorf("append firearm record version: %w", err)
+	}
+	return nil
+}
+
+func (service *Service) upsertManagedValues(ctx context.Context, tx *sql.Tx, input AcquisitionInput) error {
+	values := []struct{ kind, value string }{
+		{"manufacturer", input.Manufacturer}, {"importer", input.Importer}, {"model", input.Model},
+		{"caliber", input.Caliber}, {"firearm_type", input.FirearmType},
+	}
+	for _, managed := range values {
+		if managed.value == "" {
+			continue
+		}
+		id, err := uuid.NewV7()
+		if err != nil {
+			return fmt.Errorf("generate managed value ID: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO managed_list_values (id, kind, value, normalized_value)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT (kind, normalized_value) DO UPDATE SET value = excluded.value, active = 1
+		`, id.String(), managed.kind, managed.value, strings.ToLower(managed.value)); err != nil {
+			return fmt.Errorf("upsert managed %s: %w", managed.kind, err)
+		}
+	}
+	return nil
+}
+
+func normalizeAcquisitionInput(input AcquisitionInput) (AcquisitionInput, error) {
+	bookID, err := canonicalUUID(input.BookID, "bound book ID")
+	if err != nil {
+		return AcquisitionInput{}, err
+	}
+	contactID, err := canonicalUUID(input.AcquisitionContactID, "acquisition contact ID")
+	if err != nil {
+		return AcquisitionInput{}, err
+	}
+	input.BookID = bookID
+	input.AcquisitionContactID = contactID
+	return normalizeAcquisitionSnapshot(input)
+}
+
+func normalizeAcquisitionSnapshot(input AcquisitionInput) (AcquisitionInput, error) {
+	input.SerialNumber = strings.ToUpper(strings.TrimSpace(input.SerialNumber))
+	input.Manufacturer = strings.TrimSpace(input.Manufacturer)
+	input.Importer = strings.TrimSpace(input.Importer)
+	input.Model = strings.TrimSpace(input.Model)
+	input.Caliber = strings.TrimSpace(input.Caliber)
+	input.FirearmType = strings.TrimSpace(input.FirearmType)
+	input.AcquisitionDate = strings.TrimSpace(input.AcquisitionDate)
+	if input.SerialNumber == "" || len(input.SerialNumber) > 100 {
+		return AcquisitionInput{}, errors.New("serial number must be between 1 and 100 characters")
+	}
+	for name, value := range map[string]string{"manufacturer": input.Manufacturer, "model": input.Model, "caliber": input.Caliber, "firearm type": input.FirearmType} {
+		if value == "" || len(value) > 120 {
+			return AcquisitionInput{}, fmt.Errorf("%s must be between 1 and 120 characters", name)
+		}
+	}
+	if len(input.Importer) > 120 {
+		return AcquisitionInput{}, errors.New("importer must not exceed 120 characters")
+	}
+	if _, err := time.Parse("2006-01-02", input.AcquisitionDate); err != nil {
+		return AcquisitionInput{}, errors.New("acquisition date is invalid")
+	}
+	if input.PurchasePriceCents != nil && *input.PurchasePriceCents < 0 {
+		return AcquisitionInput{}, errors.New("purchase price must not be negative")
+	}
+	return input, nil
+}
+
+func normalizeDispositionInput(input DispositionInput) (string, string, string, error) {
+	recordID, err := canonicalUUID(input.RecordID, "firearm record ID")
+	if err != nil {
+		return "", "", "", err
+	}
+	contactID, err := canonicalUUID(input.DispositionContactID, "disposition contact ID")
+	if err != nil {
+		return "", "", "", err
+	}
+	dispositionDate := strings.TrimSpace(input.DispositionDate)
+	if _, err := time.Parse("2006-01-02", dispositionDate); err != nil {
+		return "", "", "", errors.New("disposition date is invalid")
+	}
+	if input.SalePriceCents != nil && *input.SalePriceCents < 0 {
+		return "", "", "", errors.New("sale price must not be negative")
+	}
+	return recordID, dispositionDate, contactID, nil
+}
+
+func normalizeCorrectionInput(input CorrectionInput) (string, string, AcquisitionInput, error) {
+	recordID, err := canonicalUUID(input.RecordID, "firearm record ID")
+	if err != nil {
+		return "", "", AcquisitionInput{}, err
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if len(reason) < 3 || len(reason) > 500 {
+		return "", "", AcquisitionInput{}, errors.New("correction reason must be between 3 and 500 characters")
+	}
+	contactID, err := canonicalUUID(input.AcquisitionContactID, "acquisition contact ID")
+	if err != nil {
+		return "", "", AcquisitionInput{}, err
+	}
+	normalized, err := normalizeAcquisitionSnapshot(AcquisitionInput{
+		SerialNumber: input.SerialNumber, Manufacturer: input.Manufacturer, Importer: input.Importer,
+		Model: input.Model, Caliber: input.Caliber, FirearmType: input.FirearmType,
+		AcquisitionDate: input.AcquisitionDate, AcquisitionContactID: contactID,
+		PurchasePriceCents: input.PurchasePriceCents,
+	})
+	if err != nil {
+		return "", "", AcquisitionInput{}, err
+	}
+	return recordID, reason, normalized, nil
+}
+
+func canonicalUUID(value, name string) (string, error) {
+	parsed, err := uuid.Parse(value)
+	if err != nil || parsed.String() != value {
+		return "", fmt.Errorf("%s must be a canonical UUID", name)
+	}
+	return value, nil
+}
+
+func nullableCents(value *int64) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func acquisitionFromRecord(record Record) AcquisitionInput {
+	return AcquisitionInput{
+		BookID: record.BookID, SerialNumber: record.SerialNumber, Manufacturer: record.Manufacturer,
+		Importer: record.Importer, Model: record.Model, Caliber: record.Caliber, FirearmType: record.FirearmType,
+		AcquisitionDate: record.AcquisitionDate, AcquisitionContactID: record.AcquisitionContactID,
+		PurchasePriceCents: record.PurchasePriceCents,
+	}
+}
+
+func activeBookExists(ctx context.Context, tx *sql.Tx, bookID string) (bool, error) {
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM bound_books WHERE id = ? AND status = 'active')`, bookID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check active bound book: %w", err)
+	}
+	return exists == 1, nil
+}
+
+func contactExists(ctx context.Context, tx *sql.Tx, contactID string) (bool, error) {
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM contacts WHERE id = ?)`, contactID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check contact: %w", err)
+	}
+	return exists == 1, nil
+}

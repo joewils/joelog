@@ -1,0 +1,141 @@
+package reports
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"encoding/xml"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/joewils/joeffl/internal/inventory"
+	"github.com/joewils/joeffl/internal/organizations"
+)
+
+func TestBoundBookTextFormatsMatchGoldenFixtures(t *testing.T) {
+	export := goldenBoundBookExport()
+	tests := []struct {
+		format string
+		file   string
+	}{
+		{"csv", "bound_book_v1.csv"}, {"json", "bound_book_v1.json"},
+		{"xml", "bound_book_v1.xml"}, {"atf_ascii", "bound_book_v1.txt"},
+	}
+	for _, test := range tests {
+		t.Run(test.format, func(t *testing.T) {
+			content, _, _, err := encodeBoundBook(test.format, export)
+			if err != nil {
+				t.Fatalf("encode %s: %v", test.format, err)
+			}
+			golden, err := os.ReadFile(filepath.Join("testdata", test.file))
+			if err != nil {
+				t.Fatalf("read golden fixture: %v", err)
+			}
+			golden = append(bytes.TrimSuffix(golden, []byte{'\n'}), '\n')
+			if !bytes.HasSuffix(content, []byte{'\n'}) || !bytes.Equal(content, golden) {
+				t.Fatalf("%s export differs from golden\n--- got ---\n%s\n--- want ---\n%s", test.format, content, golden)
+			}
+		})
+	}
+}
+
+func TestQueuedExportsReconcileWithCurrentRecordsAndLockArtifacts(t *testing.T) {
+	fixture := newReportsFixture(t, 2)
+	inventoryService, _ := inventory.NewService(fixture.store, reportsOwnerID, organizations.RoleOwner)
+	corrected, err := inventoryService.Correct(context.Background(), inventory.CorrectionInput{
+		RecordID: fixture.records[0].ID, Reason: "Corrected model for export fixture",
+		SerialNumber: fixture.records[0].SerialNumber, Manufacturer: fixture.records[0].Manufacturer,
+		Model: "Mark IV Target", Caliber: fixture.records[0].Caliber, FirearmType: fixture.records[0].FirearmType,
+		AcquisitionDate: fixture.records[0].AcquisitionDate, AcquisitionContactID: fixture.contact.ID,
+	})
+	if err != nil {
+		t.Fatalf("correct exported record: %v", err)
+	}
+	if _, err := inventoryService.Dispose(context.Background(), inventory.DispositionInput{
+		RecordID: fixture.records[1].ID, DispositionDate: "2026-08-27", DispositionContactID: fixture.contact.ID,
+	}); err != nil {
+		t.Fatalf("dispose exported record: %v", err)
+	}
+
+	formats := []string{"csv", "json", "xml", "atf_ascii", "pdf"}
+	for _, format := range formats {
+		t.Run(format, func(t *testing.T) {
+			run, err := fixture.service.RequestBoundBookReport(context.Background(), fixture.book.ID, format)
+			if err != nil {
+				t.Fatalf("request %s report: %v", format, err)
+			}
+			artifact, err := fixture.service.ProcessReport(context.Background(), run.ID)
+			if err != nil {
+				t.Fatalf("process %s report: %v", format, err)
+			}
+			if artifact.RowCount != 2 || artifact.FormatVersion != BoundBookFormatVersion || len(artifact.Content) == 0 {
+				t.Fatalf("unexpected %s artifact: %#v", format, artifact.ReportRun)
+			}
+			digest := sha256.Sum256(artifact.Content)
+			if !bytes.Equal(digest[:], artifact.SHA256) {
+				t.Fatalf("stored %s digest does not match content", format)
+			}
+			assertExportReconciles(t, format, artifact.Content, corrected.ID)
+			if _, err := fixture.store.DB().Exec(`UPDATE report_runs SET filename = 'mutated' WHERE id = ?`, run.ID); err == nil {
+				t.Fatal("expected SQLite to reject completed artifact mutation")
+			}
+			var jobStatus string
+			if err := fixture.store.DB().QueryRow(`SELECT status FROM jobs WHERE id = ?`, run.ID).Scan(&jobStatus); err != nil || jobStatus != "completed" {
+				t.Fatalf("expected completed report job, status=%q error=%v", jobStatus, err)
+			}
+		})
+	}
+
+	labels, err := fixture.service.RequestBarcodeLabels(context.Background(), fixture.book.ID)
+	if err != nil {
+		t.Fatalf("request barcode labels: %v", err)
+	}
+	labelArtifact, err := fixture.service.ProcessReport(context.Background(), labels.ID)
+	if err != nil {
+		t.Fatalf("process barcode labels: %v", err)
+	}
+	if !bytes.HasPrefix(labelArtifact.Content, []byte("%PDF")) || labelArtifact.RowCount != 2 {
+		t.Fatalf("expected two-record barcode PDF, got %d bytes and %d rows", len(labelArtifact.Content), labelArtifact.RowCount)
+	}
+}
+
+func assertExportReconciles(t *testing.T, format string, content []byte, correctedID string) {
+	t.Helper()
+	switch format {
+	case "json":
+		var export BoundBookExport
+		if err := json.Unmarshal(content, &export); err != nil || len(export.Records) != 2 || export.Records[0].RecordID != correctedID || export.Records[0].Model != "Mark IV Target" || export.Records[0].CurrentVersion != 2 {
+			t.Fatalf("JSON did not reconcile: export=%#v error=%v", export, err)
+		}
+	case "xml":
+		var export BoundBookExport
+		if err := xml.Unmarshal(content, &export); err != nil || len(export.Records) != 2 || export.Records[0].RecordID != correctedID {
+			t.Fatalf("XML did not reconcile: export=%#v error=%v", export, err)
+		}
+	case "csv", "atf_ascii":
+		text := string(content)
+		if !strings.Contains(text, correctedID) || !strings.Contains(text, "Mark IV Target") || !strings.Contains(text, "disposed") {
+			t.Fatalf("%s did not reconcile with current records: %s", format, text)
+		}
+	case "pdf":
+		if !bytes.HasPrefix(content, []byte("%PDF")) || !bytes.Contains(content, []byte("Mark IV Target")) {
+			t.Fatal("PDF did not contain expected current record")
+		}
+	}
+}
+
+func goldenBoundBookExport() BoundBookExport {
+	return BoundBookExport{
+		FormatVersion: BoundBookFormatVersion, BookID: "book-1", BookName: "Test Book",
+		LicenseName: "Test License", LicenseNumber: "1-23-TEST",
+		Records: []BoundBookRow{{
+			RecordID: "record-1", RecordNumber: 7, CurrentVersion: 2, Status: "disposed",
+			SerialNumber: "SN-001", Manufacturer: "Ruger", Model: "Mark IV", Caliber: ".22 LR", FirearmType: "Pistol",
+			AcquisitionDate: "2026-08-01", AcquisitionContact: "Acme Transfers", AcquisitionFFL: "1-23-ACME",
+			DispositionDate: "2026-08-20", DispositionContact: "Buyer Name",
+		}},
+	}
+}

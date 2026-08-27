@@ -80,8 +80,7 @@ internal/platform/          sessions, mail, storage, jobs, telemetry
 internal/identity/          users, credentials, MFA, sessions
 internal/organizations/     tenants, memberships, roles, invitations
 internal/domains/           host normalization, DNS verification, routing
-internal/inventory/         books, firearms, acquisitions, dispositions
-internal/contacts/          people and FFL contacts
+internal/inventory/         licenses, books, contacts, firearms, acquisitions, dispositions
 internal/documents/         metadata, uploads, malware scanning
 internal/audit/             immutable events and inspector sessions
 internal/reports/           bound books, labels, exports, profit reports
@@ -225,9 +224,9 @@ Status as of August 27, 2026:
 | ID | Milestone | Status | Current evidence | Next checkpoint |
 | --- | --- | --- | --- | --- |
 | M0 | Foundation | Complete | Go/HTMX/Tailwind server, SQLite control and tenant stores, embedded migrations, required PRAGMAs, integrity health checks, request IDs, structured logs, CI, ADRs, isolation tests, and local commands pass. | Begin M1 identity, organization, and request-level tenant routing work. |
-| M1 | Identity and organizations | Complete | Verified-email gating, Argon2id password reset, encrypted TOTP with recovery/replay protection, host-bound sessions, role-based collaboration, organization switching, bound tenant-store middleware, and route/repository isolation tests pass. | Begin the first M2 bound-book vertical slice after compliance-rule review. |
-| M2 | Bound-book MVP | Not started | Feature scope and core entities are documented. | Validate acquisition/disposition rules with compliance counsel, then implement the first bound-book vertical slice. |
-| M3 | Audits and reports | Not started | Audit, export, inventory-audit, and label requirements are documented. | Define versioned export formats and representative golden fixtures. |
+| M1 | Identity and organizations | Complete | Verified-email gating, Argon2id password reset, encrypted TOTP with recovery/replay protection, host-bound sessions, role-based collaboration, organization switching, bound tenant-store middleware, and route/repository isolation tests pass. | Maintain identity and tenant isolation while later milestones expand the application. |
+| M2 | Bound-book MVP | Blocked | The complete software scope passes: license profiles, categorized books, atomic sequences, contacts and FFL warnings, acquisition/clone/disposition, immutable corrections, managed values, current inventory search/filter/pagination, real dashboard counts, role checks, chained audits, browser workflows, and cross-tenant tests. | Obtain firearms-compliance specialist review of the implemented domain rules and representative ATF workflows. |
+| M3 | Audits and reports | Complete | Snapshot-based physical audits, immutable completed results, queued versioned exports, PDF labels, time-boxed inspector grants, golden fixtures, database reconciliation, browser workflows, and cross-tenant tests pass. | Maintain export fixtures and format versions as reporting requirements evolve. |
 | M4 | Documents and operational hardening | Not started | Storage, scanning, backup, restore, security, and accessibility requirements are documented. | Select object storage and SQLite replication/backup services and document restore objectives. |
 | M5 | Custom domains | Not started | CNAME verification, TLS, host routing, and session handoff are designed. | Select an edge provider and prototype the complete hostname activation lifecycle. |
 | M6 | Electronic Form 4473 | Not started | Functional, retention, legal-review, and security gates are documented. | Obtain compliance review before finalizing the versioned form schema. |
@@ -267,6 +266,10 @@ Completed August 27, 2026. Normalized users and active owner organizations span 
 
 Exit gate: domain rules and representative ATF workflows are reviewed by a firearms-compliance specialist.
 
+Software implementation completed August 27, 2026. Tenant-local license profiles and categorized books allocate atomic sequential record numbers. The contact directory normalizes FFL data and reports current, expiring, and expired licenses. Acquisition, clone, disposition, and correction workflows operate through a membership-authorized `TenantStore`; each regulated change appends a full snapshot and a hash-chained audit event in one transaction. SQLite triggers reject direct version updates and deletes. Managed manufacturer, importer, model, caliber, and firearm-type values feed acquisition autocomplete. Current-version inventory supports serial, descriptive-field, and contact search plus book/status filters and bounded server pagination. Dashboard counts come from tenant acquisitions, dispositions, on-hand records, and license/contact expiration warnings.
+
+Owner, administrator, and collaborator writes are enforced in the domain service while guests remain read-only. Package tests cover validation, sequence allocation, old-version preservation, database-level immutability, role denial, dashboard aggregation, and physical cross-tenant isolation. Browser tests cover CSRF, contact creation, acquisition, search, clone field clearing, correction history, disposition, and dashboard refresh. `make check`, `make build`, and race-enabled database, inventory, and web tests pass. M2 remains blocked because its exit gate requires external firearms-compliance specialist review; software completion is not compliance approval.
+
 ### Milestone 3: Audits and reports
 
 - Physical inventory audit workflow and not-located tracking.
@@ -275,6 +278,10 @@ Exit gate: domain rules and representative ATF workflows are reviewed by a firea
 - Barcode labels and scan-to-find.
 
 Exit gate: exported fixtures pass format checks and reconcile exactly with database records.
+
+Completed August 27, 2026. Physical inventory audits snapshot a selected book's current on-hand records, accept stable record-ID barcode scans, track found and not-located results, support reset before closure, and make completed snapshots immutable at the database layer. Owner and administrator report requests create durable SQLite jobs before generating versioned bound-book PDF, CSV, JSON, XML, or ATF ASCII artifacts; Code 128 label sheets use the same stable record IDs. Completed artifacts store row counts and SHA-256 digests and cannot be updated or deleted.
+
+Inspector membership is distinct from tenant-local access grants. Owners and administrators grant selected books for at most 30 days and may revoke access immediately; inspectors are redirected into a read-only view whose serial and barcode searches return only current records from active grants. Service, migration, and browser tests cover audit closure, artifact immutability, role denial, CSRF, grant expiration/revocation, and physical tenant-file isolation. Golden CSV, JSON, XML, and ASCII fixtures match byte-for-byte, every supported export reconciles with current database versions, PDF and barcode artifacts pass structural checks, and job/digest assertions pass. `make check`, `make build`, race-enabled boundary tests, editor diagnostics, and live desktop/mobile smoke tests pass, satisfying the M3 exit gate.
 
 ### Milestone 4: Documents and operational hardening
 

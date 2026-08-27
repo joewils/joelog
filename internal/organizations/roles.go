@@ -7,10 +7,15 @@ const (
 	RoleAdmin        Role = "admin"
 	RoleCollaborator Role = "collaborator"
 	RoleGuest        Role = "guest"
+	RoleInspector    Role = "inspector"
 )
 
 func (role Role) CanManageMembers() bool {
 	return role == RoleOwner || role == RoleAdmin
+}
+
+func (role Role) CanWriteInventory() bool {
+	return role == RoleOwner || role == RoleAdmin || role == RoleCollaborator
 }
 
 func (role Role) CanRemove(target Role) bool {
@@ -20,9 +25,9 @@ func (role Role) CanRemove(target Role) bool {
 	if role == RoleOwner {
 		return true
 	}
-	return role == RoleAdmin && (target == RoleCollaborator || target == RoleGuest)
+	return role == RoleAdmin && (target == RoleCollaborator || target == RoleGuest || target == RoleInspector)
 }
 
 func validInviteRole(role Role) bool {
-	return role == RoleAdmin || role == RoleCollaborator || role == RoleGuest
+	return role == RoleAdmin || role == RoleCollaborator || role == RoleGuest || role == RoleInspector
 }

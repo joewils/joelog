@@ -1,0 +1,229 @@
+package inventory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+const defaultPageSize = 25
+
+type InventoryQuery struct {
+	Search   string
+	BookID   string
+	Status   string
+	Page     int
+	PageSize int
+}
+
+type RecordPage struct {
+	Records    []Record
+	Page       int
+	PageSize   int
+	TotalItems int
+	TotalPages int
+}
+
+type DashboardStats struct {
+	OnHand        int
+	ReceivedToday int
+	ReceivedWeek  int
+	DisposedToday int
+	DisposedWeek  int
+	NeedsReview   int
+}
+
+type ManagedValues struct {
+	Manufacturers []string
+	Importers     []string
+	Models        []string
+	Calibers      []string
+	FirearmTypes  []string
+}
+
+func (service *Service) SearchRecords(ctx context.Context, input InventoryQuery) (RecordPage, error) {
+	query, args, err := normalizeInventoryQuery(input)
+	if err != nil {
+		return RecordPage{}, err
+	}
+	where, filterArgs := inventoryWhere(query)
+	var total int
+	if err := service.store.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM firearm_records records
+		JOIN firearm_record_versions versions
+		  ON versions.firearm_id = records.id AND versions.version = records.current_version
+		JOIN contacts acquisition_contacts ON acquisition_contacts.id = versions.acquisition_contact_id
+		LEFT JOIN contacts disposition_contacts ON disposition_contacts.id = versions.disposition_contact_id
+	`+where, filterArgs...).Scan(&total); err != nil {
+		return RecordPage{}, fmt.Errorf("count inventory records: %w", err)
+	}
+	rows, err := service.store.DB().QueryContext(ctx, recordSelect+where+`
+		ORDER BY books.display_name COLLATE NOCASE, records.record_number DESC, records.id
+		LIMIT ? OFFSET ?
+	`, args...)
+	if err != nil {
+		return RecordPage{}, fmt.Errorf("search inventory records: %w", err)
+	}
+	defer rows.Close()
+	records := make([]Record, 0, query.PageSize)
+	for rows.Next() {
+		var record Record
+		var supersedesVersion int64
+		var createdByUserID string
+		if err := scanRecord(rows, &record, &supersedesVersion, &createdByUserID); err != nil {
+			return RecordPage{}, fmt.Errorf("scan inventory record: %w", err)
+		}
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return RecordPage{}, fmt.Errorf("iterate inventory records: %w", err)
+	}
+	totalPages := int(math.Ceil(float64(total) / float64(query.PageSize)))
+	return RecordPage{Records: records, Page: query.Page, PageSize: query.PageSize, TotalItems: total, TotalPages: totalPages}, nil
+}
+
+func (service *Service) DashboardStats(ctx context.Context) (DashboardStats, error) {
+	today := service.now().UTC().Format("2006-01-02")
+	weekStart := service.now().UTC().AddDate(0, 0, -6).Format("2006-01-02")
+	warningDate := service.now().UTC().AddDate(0, 0, 60).Format("2006-01-02")
+	var stats DashboardStats
+	err := service.store.DB().QueryRowContext(ctx, `
+		WITH current_versions AS (
+			SELECT records.status, versions.acquisition_date, versions.disposition_date
+			FROM firearm_records records
+			JOIN firearm_record_versions versions
+			  ON versions.firearm_id = records.id AND versions.version = records.current_version
+		), warnings AS (
+			SELECT COUNT(*) AS warning_count FROM licenses
+			WHERE expiration_date IS NOT NULL AND expiration_date <= ?
+			UNION ALL
+			SELECT COUNT(*) FROM contacts
+			WHERE ffl_expiration_date IS NOT NULL AND ffl_expiration_date <= ?
+		)
+		SELECT
+			COALESCE(SUM(CASE WHEN status = 'on_hand' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN acquisition_date = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN acquisition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN disposition_date = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN disposition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
+			(SELECT COALESCE(SUM(warning_count), 0) FROM warnings)
+		FROM current_versions
+	`, warningDate, warningDate, today, weekStart, today, today, weekStart, today).Scan(
+		&stats.OnHand, &stats.ReceivedToday, &stats.ReceivedWeek,
+		&stats.DisposedToday, &stats.DisposedWeek, &stats.NeedsReview,
+	)
+	if err != nil {
+		return DashboardStats{}, fmt.Errorf("load dashboard stats: %w", err)
+	}
+	return stats, nil
+}
+
+func (service *Service) ListManagedValues(ctx context.Context) (ManagedValues, error) {
+	rows, err := service.store.DB().QueryContext(ctx, `
+		SELECT kind, value FROM managed_list_values
+		WHERE active = 1
+		ORDER BY kind, value COLLATE NOCASE
+	`)
+	if err != nil {
+		return ManagedValues{}, fmt.Errorf("list managed values: %w", err)
+	}
+	defer rows.Close()
+	var values ManagedValues
+	for rows.Next() {
+		var kind, value string
+		if err := rows.Scan(&kind, &value); err != nil {
+			return ManagedValues{}, fmt.Errorf("scan managed value: %w", err)
+		}
+		switch kind {
+		case "manufacturer":
+			values.Manufacturers = append(values.Manufacturers, value)
+		case "importer":
+			values.Importers = append(values.Importers, value)
+		case "model":
+			values.Models = append(values.Models, value)
+		case "caliber":
+			values.Calibers = append(values.Calibers, value)
+		case "firearm_type":
+			values.FirearmTypes = append(values.FirearmTypes, value)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return ManagedValues{}, fmt.Errorf("iterate managed values: %w", err)
+	}
+	return values, nil
+}
+
+func normalizeInventoryQuery(input InventoryQuery) (InventoryQuery, []any, error) {
+	input.Search = strings.TrimSpace(input.Search)
+	if len(input.Search) > 120 {
+		return InventoryQuery{}, nil, errors.New("inventory search must not exceed 120 characters")
+	}
+	if input.BookID != "" {
+		bookID, err := canonicalUUID(input.BookID, "bound book ID")
+		if err != nil {
+			return InventoryQuery{}, nil, err
+		}
+		input.BookID = bookID
+	}
+	if input.Status == "" {
+		input.Status = "on_hand"
+	}
+	if input.Status != "on_hand" && input.Status != "disposed" && input.Status != "all" {
+		return InventoryQuery{}, nil, errors.New("inventory status filter is invalid")
+	}
+	if input.Page < 1 {
+		input.Page = 1
+	}
+	if input.PageSize < 1 {
+		input.PageSize = defaultPageSize
+	}
+	if input.PageSize > 100 {
+		input.PageSize = 100
+	}
+	where, filterArgs := inventoryWhere(input)
+	_ = where
+	args := append(filterArgs, input.PageSize, (input.Page-1)*input.PageSize)
+	return input, args, nil
+}
+
+func inventoryWhere(input InventoryQuery) (string, []any) {
+	clauses := []string{"versions.version = records.current_version"}
+	args := make([]any, 0, 8)
+	if input.Status != "all" {
+		clauses = append(clauses, "records.status = ?")
+		args = append(args, input.Status)
+	}
+	if input.BookID != "" {
+		clauses = append(clauses, "records.book_id = ?")
+		args = append(args, input.BookID)
+	}
+	if input.Search != "" {
+		term := "%" + escapeLike(input.Search) + "%"
+		clauses = append(clauses, `(
+			versions.serial_number LIKE ? ESCAPE '\' OR versions.manufacturer LIKE ? ESCAPE '\' OR
+			versions.importer LIKE ? ESCAPE '\' OR versions.model LIKE ? ESCAPE '\' OR
+			versions.caliber LIKE ? ESCAPE '\' OR versions.firearm_type LIKE ? ESCAPE '\' OR
+			acquisition_contacts.display_name LIKE ? ESCAPE '\' OR disposition_contacts.display_name LIKE ? ESCAPE '\'
+		)`)
+		for range 8 {
+			args = append(args, term)
+		}
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func escapeLike(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `%`, `\%`)
+	return strings.ReplaceAll(value, `_`, `\_`)
+}
+
+func dateBefore(left, right string) bool {
+	leftDate, leftErr := time.Parse("2006-01-02", left)
+	rightDate, rightErr := time.Parse("2006-01-02", right)
+	return leftErr == nil && rightErr == nil && leftDate.Before(rightDate)
+}

@@ -1,0 +1,25 @@
+{
+  "format_version": "joeffl-bound-book-v1",
+  "book_id": "book-1",
+  "book_name": "Test Book",
+  "license_name": "Test License",
+  "license_number": "1-23-TEST",
+  "records": [
+    {
+      "record_id": "record-1",
+      "record_number": 7,
+      "current_version": 2,
+      "status": "disposed",
+      "serial_number": "SN-001",
+      "manufacturer": "Ruger",
+      "model": "Mark IV",
+      "caliber": ".22 LR",
+      "firearm_type": "Pistol",
+      "acquisition_date": "2026-08-01",
+      "acquisition_contact": "Acme Transfers",
+      "acquisition_ffl": "1-23-ACME",
+      "disposition_date": "2026-08-20",
+      "disposition_contact": "Buyer Name"
+    }
+  ]
+}

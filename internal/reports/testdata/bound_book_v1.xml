@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bound-book format-version="joeffl-bound-book-v1">
+  <book-id>book-1</book-id>
+  <book-name>Test Book</book-name>
+  <license-name>Test License</license-name>
+  <license-number>1-23-TEST</license-number>
+  <records>
+    <record>
+      <record-id>record-1</record-id>
+      <record-number>7</record-number>
+      <current-version>2</current-version>
+      <status>disposed</status>
+      <serial-number>SN-001</serial-number>
+      <manufacturer>Ruger</manufacturer>
+      <model>Mark IV</model>
+      <caliber>.22 LR</caliber>
+      <firearm-type>Pistol</firearm-type>
+      <acquisition-date>2026-08-01</acquisition-date>
+      <acquisition-contact>Acme Transfers</acquisition-contact>
+      <acquisition-ffl>1-23-ACME</acquisition-ffl>
+      <disposition-date>2026-08-20</disposition-date>
+      <disposition-contact>Buyer Name</disposition-contact>
+    </record>
+  </records>
+</bound-book>

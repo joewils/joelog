@@ -1,0 +1,76 @@
+{{define "inventory-setup"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bound books | JoeFFL</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="min-h-screen bg-stone-100 font-sans text-zinc-950 antialiased">
+  <header class="border-b border-zinc-300 bg-white">
+    <div class="mx-auto flex max-w-7xl items-center justify-between px-5 py-4">
+      <a class="font-mono text-lg font-semibold" href="/app">JoeFFL</a>
+      <p class="text-sm font-semibold text-emerald-800">{{.OrganizationName}}</p>
+    </div>
+  </header>
+  <main class="mx-auto max-w-7xl px-5 py-9">
+    <div class="border-b border-zinc-300 pb-5">
+      <p class="text-xs font-semibold uppercase text-emerald-700">Inventory setup</p>
+      <h1 class="mt-1 text-3xl font-semibold">Licenses and bound books</h1>
+    </div>
+    {{if .Error}}<p class="mt-5 border-l-4 border-red-600 bg-red-50 p-3 text-sm text-red-900" role="alert">{{.Error}}</p>{{end}}
+
+    <div class="mt-7 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-8 xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <section class="min-w-0">
+        <h2 class="text-sm font-semibold uppercase text-zinc-600">License profiles</h2>
+        {{if .Licenses}}
+        <div class="mt-3 space-y-5">
+          {{range .Licenses}}
+          <article class="border border-zinc-300 bg-white">
+            <div class="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-200 p-5">
+              <div><h3 class="text-lg font-semibold">{{.DisplayName}}</h3><p class="mt-1 font-mono text-xs text-zinc-500">{{if .LicenseNumber}}{{.LicenseNumber}}{{else}}No federal license number{{end}}</p></div>
+              <span class="bg-zinc-100 px-2 py-1 text-xs font-semibold uppercase text-zinc-700">{{.LicenseType}}</span>
+            </div>
+            <div class="p-5">
+              {{if .Books}}
+              <div class="overflow-x-auto"><table class="w-full min-w-[34rem] text-left text-sm"><thead class="text-xs uppercase text-zinc-500"><tr><th class="pb-3 font-semibold">Book</th><th class="pb-3 font-semibold">Category</th><th class="pb-3 font-semibold">Status</th><th class="pb-3 text-right font-semibold">Next no.</th></tr></thead><tbody class="divide-y divide-zinc-200">{{range .Books}}<tr><td class="py-3 font-semibold">{{.DisplayName}}</td><td class="py-3">{{.Category}}</td><td class="py-3">{{.Status}}</td><td class="py-3 text-right font-mono">{{.NextRecordNumber}}</td></tr>{{end}}</tbody></table></div>
+              {{else}}<p class="text-sm text-zinc-500">No bound books yet.</p>{{end}}
+            </div>
+          </article>
+          {{end}}
+        </div>
+        {{else}}<div class="mt-3 border border-dashed border-zinc-400 bg-white p-8 text-center text-zinc-600">Create a license profile to begin.</div>{{end}}
+      </section>
+
+      {{if .CanWrite}}
+      <aside class="min-w-0 space-y-7">
+        <section><h2 class="text-sm font-semibold uppercase text-zinc-600">Add license</h2><form class="mt-3 space-y-4 border border-zinc-300 bg-white p-5" method="post" action="/app/licenses">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <label class="block text-sm font-semibold">Profile name<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="display_name" value="{{.LicenseInput.DisplayName}}" required maxlength="120"></label>
+          <label class="block text-sm font-semibold">Type<select class="mt-2 w-full border border-zinc-400 bg-white px-3 py-2 font-normal" name="license_type"><option value="dealer">Dealer</option><option value="manufacturer">Manufacturer</option><option value="importer">Importer</option><option value="collector">Collector / C&amp;R</option><option value="personal">Personal</option></select></label>
+          <label class="block text-sm font-semibold">FFL number<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" name="license_number" value="{{.LicenseInput.LicenseNumber}}" maxlength="64"></label>
+          <label class="block text-sm font-semibold">Expiration date<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" type="date" name="expiration_date" value="{{.LicenseInput.ExpirationDate}}"></label>
+          <label class="block text-sm font-semibold">Premises address<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="premises_address" value="{{.LicenseInput.PremisesAddress}}" maxlength="200"></label>
+          <div class="grid grid-cols-[1fr_5rem] gap-3"><label class="block text-sm font-semibold">City<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="city" value="{{.LicenseInput.City}}" maxlength="100"></label><label class="block text-sm font-semibold">State<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal uppercase" name="state_code" value="{{.LicenseInput.StateCode}}" maxlength="2"></label></div>
+          <label class="block text-sm font-semibold">Postal code<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="postal_code" value="{{.LicenseInput.PostalCode}}" maxlength="20"></label>
+          <button class="w-full border border-zinc-950 bg-amber-400 px-4 py-3 font-semibold shadow-[3px_3px_0_#18181b]" type="submit">Add license</button>
+        </form></section>
+
+        {{if .Licenses}}<section><h2 class="text-sm font-semibold uppercase text-zinc-600">Add bound book</h2><form class="mt-3 space-y-4 border border-zinc-300 bg-white p-5" method="post" action="/app/books">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <label class="block text-sm font-semibold">License<select class="mt-2 w-full border border-zinc-400 bg-white px-3 py-2 font-normal" name="license_id">{{range .Licenses}}<option value="{{.ID}}">{{.DisplayName}}</option>{{end}}</select></label>
+          <label class="block text-sm font-semibold">Book name<input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="display_name" value="{{.BookInput.DisplayName}}" required maxlength="120"></label>
+          <label class="block text-sm font-semibold">Category<select class="mt-2 w-full border border-zinc-400 bg-white px-3 py-2 font-normal" name="category"><option value="handgun">Handgun</option><option value="long_gun">Long gun</option><option value="nfa">NFA</option><option value="mixed">Mixed</option><option value="custom">Custom</option></select></label>
+          <button class="w-full border border-zinc-950 bg-white px-4 py-3 font-semibold shadow-[3px_3px_0_#18181b]" type="submit">Add bound book</button>
+        </form></section>{{end}}
+      </aside>
+      {{end}}
+    </div>
+  </main>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,322 @@
+package inventory
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/joewils/joeffl/internal/auditlog"
+	"github.com/joewils/joeffl/internal/organizations"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
+)
+
+var (
+	ErrForbidden       = errors.New("inventory access denied")
+	ErrLicenseNotFound = errors.New("license not found")
+	ErrDuplicate       = errors.New("inventory record already exists")
+)
+
+type LicenseType string
+
+const (
+	LicenseDealer       LicenseType = "dealer"
+	LicenseManufacturer LicenseType = "manufacturer"
+	LicenseImporter     LicenseType = "importer"
+	LicenseCollector    LicenseType = "collector"
+	LicensePersonal     LicenseType = "personal"
+)
+
+type BookCategory string
+
+const (
+	BookHandgun BookCategory = "handgun"
+	BookLongGun BookCategory = "long_gun"
+	BookNFA     BookCategory = "nfa"
+	BookMixed   BookCategory = "mixed"
+	BookCustom  BookCategory = "custom"
+)
+
+type LicenseInput struct {
+	DisplayName     string
+	LicenseNumber   string
+	LicenseType     LicenseType
+	ExpirationDate  string
+	PremisesAddress string
+	City            string
+	StateCode       string
+	PostalCode      string
+}
+
+type License struct {
+	ID              string
+	DisplayName     string
+	LicenseNumber   string
+	LicenseType     LicenseType
+	ExpirationDate  string
+	PremisesAddress string
+	City            string
+	StateCode       string
+	PostalCode      string
+	CreatedAt       string
+	Books           []BoundBook
+}
+
+type BookInput struct {
+	LicenseID   string
+	DisplayName string
+	Category    BookCategory
+}
+
+type BoundBook struct {
+	ID               string
+	LicenseID        string
+	DisplayName      string
+	Category         BookCategory
+	Status           string
+	NextRecordNumber int64
+	CreatedAt        string
+}
+
+type Service struct {
+	store   *platformdb.TenantStore
+	actorID string
+	role    organizations.Role
+	now     func() time.Time
+}
+
+func NewService(store *platformdb.TenantStore, actorID string, role organizations.Role) (*Service, error) {
+	if store == nil {
+		return nil, errors.New("tenant store must not be nil")
+	}
+	parsedActorID, err := uuid.Parse(actorID)
+	if err != nil || parsedActorID.String() != actorID {
+		return nil, errors.New("actor ID must be a canonical UUID")
+	}
+	if role != organizations.RoleOwner && role != organizations.RoleAdmin && role != organizations.RoleCollaborator && role != organizations.RoleGuest {
+		return nil, errors.New("actor role is invalid")
+	}
+	return &Service{store: store, actorID: actorID, role: role, now: time.Now}, nil
+}
+
+func (service *Service) CreateLicense(ctx context.Context, input LicenseInput) (License, error) {
+	if !service.role.CanWriteInventory() {
+		return License{}, ErrForbidden
+	}
+	normalized, err := normalizeLicenseInput(input)
+	if err != nil {
+		return License{}, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return License{}, fmt.Errorf("generate license ID: %w", err)
+	}
+	license := License{
+		ID:              id.String(),
+		DisplayName:     normalized.DisplayName,
+		LicenseNumber:   normalized.LicenseNumber,
+		LicenseType:     normalized.LicenseType,
+		ExpirationDate:  normalized.ExpirationDate,
+		PremisesAddress: normalized.PremisesAddress,
+		City:            normalized.City,
+		StateCode:       normalized.StateCode,
+		PostalCode:      normalized.PostalCode,
+	}
+	tx, err := service.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return License{}, fmt.Errorf("begin license creation: %w", err)
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO licenses (
+			id, display_name, license_number, license_type, expiration_date,
+			premises_address, city, state_code, postal_code, created_by_user_id
+		) VALUES (?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)
+		RETURNING created_at
+	`, license.ID, license.DisplayName, license.LicenseNumber, license.LicenseType, license.ExpirationDate,
+		license.PremisesAddress, license.City, license.StateCode, license.PostalCode, service.actorID).Scan(&license.CreatedAt)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return License{}, ErrDuplicate
+		}
+		return License{}, fmt.Errorf("create license: %w", err)
+	}
+	if err := service.appendAudit(ctx, tx, "license.created", "license", license.ID, map[string]any{
+		"display_name": license.DisplayName,
+		"license_type": license.LicenseType,
+	}); err != nil {
+		return License{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return License{}, fmt.Errorf("commit license creation: %w", err)
+	}
+	return license, nil
+}
+
+func (service *Service) CreateBook(ctx context.Context, input BookInput) (BoundBook, error) {
+	if !service.role.CanWriteInventory() {
+		return BoundBook{}, ErrForbidden
+	}
+	licenseID, displayName, category, err := normalizeBookInput(input)
+	if err != nil {
+		return BoundBook{}, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return BoundBook{}, fmt.Errorf("generate bound book ID: %w", err)
+	}
+	book := BoundBook{ID: id.String(), LicenseID: licenseID, DisplayName: displayName, Category: category, Status: "active", NextRecordNumber: 1}
+	tx, err := service.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return BoundBook{}, fmt.Errorf("begin bound book creation: %w", err)
+	}
+	defer tx.Rollback()
+	var licenseExists int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM licenses WHERE id = ?)`, licenseID).Scan(&licenseExists); err != nil {
+		return BoundBook{}, fmt.Errorf("check bound book license: %w", err)
+	}
+	if licenseExists != 1 {
+		return BoundBook{}, ErrLicenseNotFound
+	}
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO bound_books (id, license_id, display_name, category, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING created_at
+	`, book.ID, book.LicenseID, book.DisplayName, book.Category, service.actorID).Scan(&book.CreatedAt)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return BoundBook{}, ErrDuplicate
+		}
+		return BoundBook{}, fmt.Errorf("create bound book: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO book_sequences (book_id, next_record_number) VALUES (?, 1)`, book.ID); err != nil {
+		return BoundBook{}, fmt.Errorf("initialize bound book sequence: %w", err)
+	}
+	if err := service.appendAudit(ctx, tx, "bound_book.created", "bound_book", book.ID, map[string]any{
+		"category":   book.Category,
+		"license_id": book.LicenseID,
+	}); err != nil {
+		return BoundBook{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return BoundBook{}, fmt.Errorf("commit bound book creation: %w", err)
+	}
+	return book, nil
+}
+
+func (service *Service) ListLicenses(ctx context.Context) ([]License, error) {
+	rows, err := service.store.DB().QueryContext(ctx, `
+		SELECT l.id, l.display_name, COALESCE(l.license_number, ''), l.license_type,
+		       COALESCE(l.expiration_date, ''), COALESCE(l.premises_address, ''),
+		       COALESCE(l.city, ''), COALESCE(l.state_code, ''), COALESCE(l.postal_code, ''), l.created_at,
+		       b.id, b.display_name, b.category, b.status, s.next_record_number, b.created_at
+		FROM licenses l
+		LEFT JOIN bound_books b ON b.license_id = l.id
+		LEFT JOIN book_sequences s ON s.book_id = b.id
+		ORDER BY l.display_name COLLATE NOCASE, l.id, b.display_name COLLATE NOCASE, b.id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list licenses and books: %w", err)
+	}
+	defer rows.Close()
+	licenses := make([]License, 0)
+	licenseIndexes := make(map[string]int)
+	for rows.Next() {
+		var license License
+		var bookID, bookName, bookStatus, bookCreatedAt sql.NullString
+		var bookCategory sql.NullString
+		var nextRecordNumber sql.NullInt64
+		if err := rows.Scan(
+			&license.ID, &license.DisplayName, &license.LicenseNumber, &license.LicenseType,
+			&license.ExpirationDate, &license.PremisesAddress, &license.City, &license.StateCode,
+			&license.PostalCode, &license.CreatedAt, &bookID, &bookName, &bookCategory,
+			&bookStatus, &nextRecordNumber, &bookCreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan license and book: %w", err)
+		}
+		index, exists := licenseIndexes[license.ID]
+		if !exists {
+			index = len(licenses)
+			licenseIndexes[license.ID] = index
+			licenses = append(licenses, license)
+		}
+		if bookID.Valid {
+			licenses[index].Books = append(licenses[index].Books, BoundBook{
+				ID: bookID.String, LicenseID: license.ID, DisplayName: bookName.String,
+				Category: BookCategory(bookCategory.String), Status: bookStatus.String,
+				NextRecordNumber: nextRecordNumber.Int64, CreatedAt: bookCreatedAt.String,
+			})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate licenses and books: %w", err)
+	}
+	return licenses, nil
+}
+
+func (service *Service) appendAudit(ctx context.Context, tx *sql.Tx, action, subjectType, subjectID string, payload any) error {
+	return auditlog.Append(ctx, tx, auditlog.Entry{
+		ActorUserID: service.actorID, Action: action, SubjectType: subjectType,
+		SubjectID: subjectID, Payload: payload, OccurredAt: service.now(),
+	})
+}
+
+func normalizeLicenseInput(input LicenseInput) (LicenseInput, error) {
+	input.DisplayName = strings.TrimSpace(input.DisplayName)
+	if input.DisplayName == "" || len(input.DisplayName) > 120 {
+		return LicenseInput{}, errors.New("license name must be between 1 and 120 characters")
+	}
+	if !validLicenseType(input.LicenseType) {
+		return LicenseInput{}, errors.New("license type is invalid")
+	}
+	input.LicenseNumber = strings.ToUpper(strings.TrimSpace(input.LicenseNumber))
+	if input.LicenseType != LicensePersonal && (len(input.LicenseNumber) < 3 || len(input.LicenseNumber) > 64) {
+		return LicenseInput{}, errors.New("license number must be between 3 and 64 characters")
+	}
+	if input.LicenseType == LicensePersonal {
+		input.LicenseNumber = ""
+	}
+	input.ExpirationDate = strings.TrimSpace(input.ExpirationDate)
+	if input.ExpirationDate != "" {
+		if _, err := time.Parse("2006-01-02", input.ExpirationDate); err != nil {
+			return LicenseInput{}, errors.New("license expiration date is invalid")
+		}
+	}
+	input.PremisesAddress = strings.TrimSpace(input.PremisesAddress)
+	input.City = strings.TrimSpace(input.City)
+	input.StateCode = strings.ToUpper(strings.TrimSpace(input.StateCode))
+	input.PostalCode = strings.TrimSpace(input.PostalCode)
+	if len(input.PremisesAddress) > 200 || len(input.City) > 100 || len(input.PostalCode) > 20 {
+		return LicenseInput{}, errors.New("license address is too long")
+	}
+	if input.StateCode != "" && (len(input.StateCode) != 2 || input.StateCode[0] < 'A' || input.StateCode[0] > 'Z' || input.StateCode[1] < 'A' || input.StateCode[1] > 'Z') {
+		return LicenseInput{}, errors.New("license state code must contain two letters")
+	}
+	return input, nil
+}
+
+func normalizeBookInput(input BookInput) (string, string, BookCategory, error) {
+	licenseID, err := uuid.Parse(input.LicenseID)
+	if err != nil || licenseID.String() != input.LicenseID {
+		return "", "", "", errors.New("license ID must be a canonical UUID")
+	}
+	displayName := strings.TrimSpace(input.DisplayName)
+	if displayName == "" || len(displayName) > 120 {
+		return "", "", "", errors.New("bound book name must be between 1 and 120 characters")
+	}
+	if !validBookCategory(input.Category) {
+		return "", "", "", errors.New("bound book category is invalid")
+	}
+	return licenseID.String(), displayName, input.Category, nil
+}
+
+func validLicenseType(value LicenseType) bool {
+	return value == LicenseDealer || value == LicenseManufacturer || value == LicenseImporter || value == LicenseCollector || value == LicensePersonal
+}
+
+func validBookCategory(value BookCategory) bool {
+	return value == BookHandgun || value == BookLongGun || value == BookNFA || value == BookMixed || value == BookCustom
+}

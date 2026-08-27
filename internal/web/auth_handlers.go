@@ -226,6 +226,10 @@ func (handlers *authHandlers) switchOrganization(response http.ResponseWriter, r
 }
 
 func (handlers *authHandlers) dashboard(response http.ResponseWriter, request *http.Request) {
+	if organizations.Role(currentOrganization(request.Context()).Role) == organizations.RoleInspector {
+		http.Redirect(response, request, "/app/inspection", http.StatusSeeOther)
+		return
+	}
 	user := currentUser(request.Context())
 	userOrganizations, err := handlers.organizations.ListForUser(request.Context(), user.ID)
 	if err != nil {
@@ -239,6 +243,17 @@ func (handlers *authHandlers) dashboard(response http.ResponseWriter, request *h
 		http.Error(response, "create form token", http.StatusInternalServerError)
 		return
 	}
+	service, err := requestInventoryService(request)
+	if err != nil {
+		http.Error(response, "create inventory service", http.StatusInternalServerError)
+		return
+	}
+	stats, err := service.DashboardStats(request.Context())
+	if err != nil {
+		handlers.logger.Error("load dashboard stats", "request_id", RequestID(request.Context()), "organization_id", organization.ID, "error", err)
+		http.Error(response, "load inventory statistics", http.StatusInternalServerError)
+		return
+	}
 	handlers.render(response, http.StatusOK, "layout", pageData{
 		OrganizationID:   organization.ID,
 		OrganizationName: organization.DisplayName,
@@ -246,7 +261,23 @@ func (handlers *authHandlers) dashboard(response http.ResponseWriter, request *h
 		UserName:         user.DisplayName,
 		CSRFToken:        token,
 		Organizations:    userOrganizations,
+		Stats:            stats,
 	})
+}
+
+func (handlers *authHandlers) dashboardStats(response http.ResponseWriter, request *http.Request) {
+	service, err := requestInventoryService(request)
+	if err != nil {
+		http.Error(response, "create inventory service", http.StatusInternalServerError)
+		return
+	}
+	stats, err := service.DashboardStats(request.Context())
+	if err != nil {
+		handlers.logger.Error("refresh dashboard stats", "request_id", RequestID(request.Context()), "organization_id", currentOrganization(request.Context()).ID, "error", err)
+		http.Error(response, "load inventory statistics", http.StatusInternalServerError)
+		return
+	}
+	handlers.render(response, http.StatusOK, "stats", pageData{Stats: stats})
 }
 
 func (handlers *authHandlers) setOrganizationCookie(response http.ResponseWriter, organizationID string) {

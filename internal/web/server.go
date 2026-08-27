@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/joewils/joeffl/internal/identity"
+	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
@@ -24,6 +25,7 @@ type pageData struct {
 	UserName         string
 	CSRFToken        string
 	Organizations    []organizations.Organization
+	Stats            inventory.DashboardStats
 }
 
 type HealthChecker interface {
@@ -86,7 +88,9 @@ func NewServer(dependencies Dependencies) http.Handler {
 		authHandlers := newAuthHandlers(templates, dependencies)
 		authHandlers.register(mux)
 		mux.Handle("GET /app", authHandlers.requireUser(authHandlers.requireTenant(http.HandlerFunc(authHandlers.dashboard))))
-		mux.Handle("GET /app/dashboard/stats", authHandlers.requireUser(authHandlers.requireTenant(statsHandler)))
+		mux.Handle("GET /app/dashboard/stats", authHandlers.requireUser(authHandlers.requireTenant(http.HandlerFunc(authHandlers.dashboardStats))))
+		authHandlers.registerInventory(mux)
+		authHandlers.registerReports(mux)
 	} else {
 		mux.Handle("GET /app", dashboardHandler)
 		mux.Handle("GET /app/dashboard/stats", statsHandler)

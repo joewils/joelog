@@ -1,6 +1,6 @@
 # JoeFFL
 
-JoeFFL is an early Go and HTMX foundation for a multi-tenant firearm inventory and electronic bound-book application. The current UI uses demonstration data; regulated record workflows are planned but not implemented.
+JoeFFL is an early Go and HTMX multi-tenant firearm inventory and electronic bound-book application. The software includes license profiles, multiple books, contacts with FFL warnings, acquisitions, cloning, dispositions, immutable corrections, inventory search, physical inventory audits, versioned bound-book exports, Code 128 labels, and time-boxed read-only inspector access.
 
 See [PLAN.md](PLAN.md) for the feature inventory, architecture, custom-domain design, security requirements, and delivery milestones.
 
@@ -17,7 +17,7 @@ make setup
 make dev
 ```
 
-Open <http://localhost:8080/app>. On startup, JoeFFL creates and migrates `var/data/control.sqlite`; organization database files are provisioned under `var/data/tenants/` as organizations are created. The demonstration dashboard does not read tenant inventory yet.
+Open <http://localhost:8080/app>. On startup, JoeFFL creates and migrates `var/data/control.sqlite`; organization database files are provisioned under `var/data/tenants/` as organizations are created. Regulated tenant records are stored as immutable full-snapshot versions, with database triggers preventing historical updates or deletion and chained audit events written in the same transaction.
 
 Development displays email-verification and password-reset links in the browser. Outside development/test, configure `PUBLIC_BASE_URL`, `SMTP_ADDRESS`, `SMTP_FROM`, and a stable `MFA_ENCRYPTION_KEY`; startup rejects production configuration that lacks them. Generate the MFA key with `openssl rand -base64 32`. SMTP credentials are optional only when the relay does not require authentication.
 
@@ -41,4 +41,4 @@ Identity flows include verified-email gating, Argon2id password reset with sessi
 
 ## Compliance status
 
-JoeFFL is not currently an ATF-compliant electronic record system and must not be used as one. Compliance claims require completed regulated workflows, current legal review, security assessment, retention controls, tested exports, and operational procedures described in the plan.
+JoeFFL is not currently an ATF-compliant electronic record system and must not be used as one. Milestone 3's locally testable export and reconciliation gate is complete, but Milestone 2 remains blocked on review by a firearms-compliance specialist. Compliance claims also require current legal review, security assessment, retention controls, and operational procedures described in the plan.

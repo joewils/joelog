@@ -25,6 +25,10 @@ var inviteLinkPattern = regexp.MustCompile(`/invitations/([A-Za-z0-9_-]{43})`)
 var removeMemberPattern = regexp.MustCompile(`/members/([0-9a-f-]{36})/remove`)
 var resetLinkPattern = regexp.MustCompile(`/reset-password/([A-Za-z0-9_-]{43})`)
 var mfaSecretPattern = regexp.MustCompile(`id="mfa-secret"[^>]*>([A-Z2-7]+)</p>`)
+var licenseOptionPattern = regexp.MustCompile(`<option value="([0-9a-f-]{36})">Main Dealer License</option>`)
+var bookOptionPattern = regexp.MustCompile(`<option value="([0-9a-f-]{36})">Handguns 2026</option>`)
+var contactOptionPattern = regexp.MustCompile(`<option value="([0-9a-f-]{36})">Acme Transfers</option>`)
+var inventoryRecordLocationPattern = regexp.MustCompile(`/app/inventory/([0-9a-f-]{36})`)
 
 func TestRegistrationOrganizationLogoutAndLoginFlow(t *testing.T) {
 	server := authenticatedTestServer(t, false)
@@ -355,6 +359,133 @@ func TestOrganizationSwitchingAndForgedSelectionDenial(t *testing.T) {
 	denied := performRequest(t, server, http.MethodGet, "/app", nil, []*http.Cookie{otherSession, otherCSRF, forged})
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("expected forged tenant selection denial, got status=%d body=%q", denied.Code, denied.Body.String())
+	}
+}
+
+func TestLicenseAndBoundBookBrowserFlow(t *testing.T) {
+	server := authenticatedTestServer(t, false)
+	sessionCookie, csrfCookie := registerBrowserUser(t, server, "inventory@example.com", "Inventory User")
+	createBrowserOrganization(t, server, sessionCookie, csrfCookie, "Inventory FFL", "inventory-ffl")
+
+	setupPage := performRequest(t, server, http.MethodGet, "/app/books", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if setupPage.Code != http.StatusOK || !strings.Contains(setupPage.Body.String(), "Create a license profile to begin") {
+		t.Fatalf("expected empty inventory setup, got status=%d body=%q", setupPage.Code, setupPage.Body.String())
+	}
+	withoutCSRF := performRequest(t, server, http.MethodPost, "/app/licenses", url.Values{"display_name": {"Denied"}}, []*http.Cookie{sessionCookie})
+	if withoutCSRF.Code != http.StatusForbidden {
+		t.Fatalf("expected license CSRF denial, got %d", withoutCSRF.Code)
+	}
+	createdLicense := performRequest(t, server, http.MethodPost, "/app/licenses", url.Values{
+		"csrf_token":      {formToken(t, setupPage)},
+		"display_name":    {"Main Dealer License"},
+		"license_type":    {"dealer"},
+		"license_number":  {"1-23-456-78-9a-12345"},
+		"expiration_date": {"2028-08-01"},
+		"state_code":      {"tx"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	if createdLicense.Code != http.StatusSeeOther || createdLicense.Header().Get("Location") != "/app/books" {
+		t.Fatalf("expected license redirect, got status=%d body=%q", createdLicense.Code, createdLicense.Body.String())
+	}
+
+	licensePage := performRequest(t, server, http.MethodGet, "/app/books", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	licenseMatch := licenseOptionPattern.FindStringSubmatch(licensePage.Body.String())
+	if len(licenseMatch) != 2 || !strings.Contains(licensePage.Body.String(), "1-23-456-78-9A-12345") {
+		t.Fatalf("expected normalized license profile, got %q", licensePage.Body.String())
+	}
+	withoutBookCSRF := performRequest(t, server, http.MethodPost, "/app/books", url.Values{"license_id": {licenseMatch[1]}}, []*http.Cookie{sessionCookie})
+	if withoutBookCSRF.Code != http.StatusForbidden {
+		t.Fatalf("expected bound-book CSRF denial, got %d", withoutBookCSRF.Code)
+	}
+	createdBook := performRequest(t, server, http.MethodPost, "/app/books", url.Values{
+		"csrf_token":   {formToken(t, licensePage)},
+		"license_id":   {licenseMatch[1]},
+		"display_name": {"Handguns 2026"},
+		"category":     {"handgun"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	if createdBook.Code != http.StatusSeeOther || createdBook.Header().Get("Location") != "/app/books" {
+		t.Fatalf("expected bound-book redirect, got status=%d body=%q", createdBook.Code, createdBook.Body.String())
+	}
+	bookPage := performRequest(t, server, http.MethodGet, "/app/books", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if !strings.Contains(bookPage.Body.String(), "Handguns 2026") || !strings.Contains(bookPage.Body.String(), "Next no.") {
+		t.Fatalf("expected initialized bound book, got %q", bookPage.Body.String())
+	}
+
+	contactsPage := performRequest(t, server, http.MethodGet, "/app/contacts", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	createdContact := performRequest(t, server, http.MethodPost, "/app/contacts", url.Values{
+		"csrf_token": {formToken(t, contactsPage)}, "contact_type": {"business"}, "display_name": {"Acme Transfers"},
+		"ffl_number": {"1-23-acme"}, "ffl_expiration_date": {time.Now().AddDate(0, 1, 0).Format("2006-01-02")},
+		"address_line1": {"100 Transfer Street"}, "city": {"Austin"}, "state_code": {"tx"},
+		"postal_code": {"78701"}, "country_code": {"US"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	if createdContact.Code != http.StatusSeeOther || createdContact.Header().Get("Location") != "/app/contacts" {
+		t.Fatalf("expected contact redirect, got status=%d body=%q", createdContact.Code, createdContact.Body.String())
+	}
+	contactDirectory := performRequest(t, server, http.MethodGet, "/app/contacts", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if !strings.Contains(contactDirectory.Body.String(), "Acme Transfers") || !strings.Contains(contactDirectory.Body.String(), "1-23-ACME") {
+		t.Fatalf("expected normalized contact, got %q", contactDirectory.Body.String())
+	}
+
+	inventoryPage := performRequest(t, server, http.MethodGet, "/app/inventory", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	bookMatch := bookOptionPattern.FindStringSubmatch(inventoryPage.Body.String())
+	contactMatch := contactOptionPattern.FindStringSubmatch(inventoryPage.Body.String())
+	if len(bookMatch) != 2 || len(contactMatch) != 2 {
+		t.Fatalf("expected acquisition book and contact options, got %q", inventoryPage.Body.String())
+	}
+	withoutAcquisitionCSRF := performRequest(t, server, http.MethodPost, "/app/inventory/acquisitions", url.Values{
+		"book_id": {bookMatch[1]}, "serial_number": {"DENIED"},
+	}, []*http.Cookie{sessionCookie})
+	if withoutAcquisitionCSRF.Code != http.StatusForbidden {
+		t.Fatalf("expected acquisition CSRF denial, got %d", withoutAcquisitionCSRF.Code)
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	acquired := performRequest(t, server, http.MethodPost, "/app/inventory/acquisitions", url.Values{
+		"csrf_token": {formToken(t, inventoryPage)}, "book_id": {bookMatch[1]}, "serial_number": {"sn-browser-1"},
+		"manufacturer": {"Ruger"}, "model": {"Mark IV"}, "caliber": {".22 LR"}, "firearm_type": {"Pistol"},
+		"acquisition_date": {today}, "acquisition_contact_id": {contactMatch[1]}, "purchase_price": {"425.50"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	recordMatch := inventoryRecordLocationPattern.FindStringSubmatch(acquired.Header().Get("Location"))
+	if acquired.Code != http.StatusSeeOther || len(recordMatch) != 2 {
+		t.Fatalf("expected firearm detail redirect, status=%d location=%q body=%q", acquired.Code, acquired.Header().Get("Location"), acquired.Body.String())
+	}
+	recordPath := "/app/inventory/" + recordMatch[1]
+
+	search := performRequest(t, server, http.MethodGet, "/app/inventory?q=Ruger&status=all", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if search.Code != http.StatusOK || !strings.Contains(search.Body.String(), "SN-BROWSER-1") || !strings.Contains(search.Body.String(), "1 matching") {
+		t.Fatalf("expected searchable acquisition, got status=%d body=%q", search.Code, search.Body.String())
+	}
+	clone := performRequest(t, server, http.MethodGet, recordPath+"/clone", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if clone.Code != http.StatusOK || !strings.Contains(clone.Body.String(), `name="serial_number" value=""`) || !strings.Contains(clone.Body.String(), `name="manufacturer" value="Ruger"`) {
+		t.Fatalf("expected clone template with cleared serial, got status=%d body=%q", clone.Code, clone.Body.String())
+	}
+
+	detail := performRequest(t, server, http.MethodGet, recordPath, nil, []*http.Cookie{sessionCookie, csrfCookie})
+	corrected := performRequest(t, server, http.MethodPost, recordPath+"/corrections", url.Values{
+		"csrf_token": {formToken(t, detail)}, "reason": {"Corrected model from source document"},
+		"serial_number": {"SN-BROWSER-1"}, "manufacturer": {"Ruger"}, "model": {"Mark IV Target"},
+		"caliber": {".22 LR"}, "firearm_type": {"Pistol"}, "acquisition_date": {today},
+		"acquisition_contact_id": {contactMatch[1]}, "purchase_price": {"425.50"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	if corrected.Code != http.StatusSeeOther || corrected.Header().Get("Location") != recordPath {
+		t.Fatalf("expected correction redirect, got status=%d body=%q", corrected.Code, corrected.Body.String())
+	}
+	correctedDetail := performRequest(t, server, http.MethodGet, recordPath, nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if !strings.Contains(correctedDetail.Body.String(), "Mark IV Target") || !strings.Contains(correctedDetail.Body.String(), "Corrected model from source document") || !strings.Contains(correctedDetail.Body.String(), ">1</td>") {
+		t.Fatalf("expected immutable correction history, got %q", correctedDetail.Body.String())
+	}
+	disposed := performRequest(t, server, http.MethodPost, recordPath+"/disposition", url.Values{
+		"csrf_token": {formToken(t, correctedDetail)}, "disposition_date": {today},
+		"disposition_contact_id": {contactMatch[1]}, "sale_price": {"525.00"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	if disposed.Code != http.StatusSeeOther || disposed.Header().Get("Location") != recordPath {
+		t.Fatalf("expected disposition redirect, got status=%d body=%q", disposed.Code, disposed.Body.String())
+	}
+	disposedDetail := performRequest(t, server, http.MethodGet, recordPath, nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if !strings.Contains(disposedDetail.Body.String(), ">disposed</span>") || !strings.Contains(disposedDetail.Body.String(), ">3</p>") {
+		t.Fatalf("expected disposed current version, got %q", disposedDetail.Body.String())
+	}
+	stats := performRequest(t, server, http.MethodGet, "/app/dashboard/stats", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if stats.Code != http.StatusOK || !strings.Contains(stats.Body.String(), "1 this week") || !strings.Contains(stats.Body.String(), "License and FFL warnings") {
+		t.Fatalf("expected real dashboard counts, got status=%d body=%q", stats.Code, stats.Body.String())
 	}
 }
 
