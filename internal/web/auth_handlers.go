@@ -300,6 +300,17 @@ func (handlers *authHandlers) setOrganizationCookie(response http.ResponseWriter
 	})
 }
 
+func (handlers *authHandlers) clearOrganizationCookie(response http.ResponseWriter) {
+	http.SetCookie(response, &http.Cookie{
+		Name:     organizationCookieName,
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   handlers.secureCookies,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func (handlers *authHandlers) requireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		cookie, err := request.Cookie(sessionCookieName)
@@ -361,6 +372,7 @@ func (handlers *authHandlers) startSession(response http.ResponseWriter, request
 		Secure:   handlers.secureCookies,
 		SameSite: http.SameSiteLaxMode,
 	})
+	handlers.clearOrganizationCookie(response)
 	return nil
 }
 

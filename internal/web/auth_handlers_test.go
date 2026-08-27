@@ -100,6 +100,28 @@ func TestRegistrationOrganizationLogoutAndLoginFlow(t *testing.T) {
 	}
 }
 
+func TestRegistrationClearsPreviousOrganizationSelection(t *testing.T) {
+	server := authenticatedTestServer(t, false)
+	registerPage := performRequest(t, server, http.MethodGet, "/register", nil, nil)
+	csrfCookie := responseCookie(t, registerPage, csrfCookieName)
+	staleSelection := &http.Cookie{Name: organizationCookieName, Value: "01a04501-6786-7236-9c96-e097cdff6711"}
+
+	registration := performRequest(t, server, http.MethodPost, "/register", url.Values{
+		"csrf_token":   {formToken(t, registerPage)},
+		"email":        {"new-owner@example.com"},
+		"display_name": {"New Owner"},
+		"password":     {"correct horse battery staple"},
+	}, []*http.Cookie{csrfCookie, staleSelection})
+
+	if registration.Code != http.StatusSeeOther {
+		t.Fatalf("expected registration redirect, got status=%d body=%q", registration.Code, registration.Body.String())
+	}
+	clearedSelection := responseCookie(t, registration, organizationCookieName)
+	if clearedSelection.MaxAge != -1 || clearedSelection.Value != "" {
+		t.Fatalf("expected stale organization selection to be cleared, got %#v", clearedSelection)
+	}
+}
+
 func TestStateChangingRoutesRequireCSRF(t *testing.T) {
 	server := authenticatedTestServer(t, false)
 	response := performRequest(t, server, http.MethodPost, "/register", url.Values{
