@@ -26,15 +26,17 @@ type InventoryAudit struct {
 }
 
 type InventoryAuditItem struct {
-	FirearmID       string
-	ExpectedVersion int64
-	RecordNumber    int64
-	SerialNumber    string
-	Manufacturer    string
-	Model           string
-	Result          string
-	Note            string
-	CheckedAt       string
+	FirearmID                string
+	ExpectedVersion          int64
+	RecordNumber             int64
+	SerialNumber             string
+	Manufacturer             string
+	Model                    string
+	ExpectedPossessionStatus string
+	ExpectedLocationPath     string
+	Result                   string
+	Note                     string
+	CheckedAt                string
 }
 
 type InventoryAuditDetail struct {
@@ -77,14 +79,25 @@ func (service *Service) CreateInventoryAudit(ctx context.Context, displayName, b
 		return InventoryAuditDetail{}, fmt.Errorf("create inventory audit: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `
+		WITH RECURSIVE location_paths(id, path) AS (
+			SELECT id, name FROM storage_locations WHERE parent_id IS NULL
+			UNION ALL
+			SELECT children.id, location_paths.path || ' / ' || children.name
+			FROM storage_locations children
+			JOIN location_paths ON location_paths.id = children.parent_id
+		)
 		INSERT INTO inventory_audit_items (
-			audit_id, firearm_id, expected_version, record_number, serial_number, manufacturer, model
+			audit_id, firearm_id, expected_version, record_number, serial_number, manufacturer, model,
+			expected_possession_status, expected_location_path
 		)
 		SELECT ?, records.id, records.current_version, records.record_number,
-		       versions.serial_number, versions.manufacturer, versions.model
+		       versions.serial_number, versions.manufacturer, versions.model,
+		       possession.status, COALESCE(location_paths.path, '')
 		FROM firearm_records records
 		JOIN firearm_record_versions versions
 		  ON versions.firearm_id = records.id AND versions.version = records.current_version
+		JOIN firearm_possession_states possession ON possession.firearm_id = records.id
+		LEFT JOIN location_paths ON location_paths.id = possession.current_location_id
 		WHERE records.book_id = ? AND records.status = 'on_hand'
 		ORDER BY records.record_number
 	`, auditID, bookID)
@@ -241,6 +254,7 @@ func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) 
 	}
 	rows, err := service.store.DB().QueryContext(ctx, `
 		SELECT firearm_id, expected_version, record_number, serial_number, manufacturer, model,
+		       expected_possession_status, expected_location_path,
 		       result, COALESCE(note, ''), COALESCE(checked_at, '')
 		FROM inventory_audit_items WHERE audit_id = ?
 		ORDER BY record_number, firearm_id
@@ -252,7 +266,8 @@ func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) 
 	for rows.Next() {
 		var item InventoryAuditItem
 		if err := rows.Scan(&item.FirearmID, &item.ExpectedVersion, &item.RecordNumber, &item.SerialNumber,
-			&item.Manufacturer, &item.Model, &item.Result, &item.Note, &item.CheckedAt); err != nil {
+			&item.Manufacturer, &item.Model, &item.ExpectedPossessionStatus, &item.ExpectedLocationPath,
+			&item.Result, &item.Note, &item.CheckedAt); err != nil {
 			return InventoryAuditDetail{}, fmt.Errorf("scan inventory audit item: %w", err)
 		}
 		detail.Items = append(detail.Items, item)

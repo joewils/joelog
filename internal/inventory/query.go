@@ -12,11 +12,13 @@ import (
 const defaultPageSize = 25
 
 type InventoryQuery struct {
-	Search   string
-	BookID   string
-	Status   string
-	Page     int
-	PageSize int
+	Search           string
+	BookID           string
+	Status           string
+	PossessionStatus string
+	LocationID       string
+	Page             int
+	PageSize         int
 }
 
 type RecordPage struct {
@@ -28,12 +30,15 @@ type RecordPage struct {
 }
 
 type DashboardStats struct {
-	OnHand        int
-	ReceivedToday int
-	ReceivedWeek  int
-	DisposedToday int
-	DisposedWeek  int
-	NeedsReview   int
+	OnHand          int
+	ReceivedToday   int
+	ReceivedWeek    int
+	DisposedToday   int
+	DisposedWeek    int
+	NeedsReview     int
+	UnknownLocation int
+	AwayFromStorage int
+	Missing         int
 }
 
 type ManagedValues struct {
@@ -45,11 +50,16 @@ type ManagedValues struct {
 }
 
 func (service *Service) SearchRecords(ctx context.Context, input InventoryQuery) (RecordPage, error) {
-	query, args, err := normalizeInventoryQuery(input)
+	canViewLocations := service.role.CanViewLocations()
+	if !canViewLocations && (strings.TrimSpace(input.PossessionStatus) != "" || strings.TrimSpace(input.LocationID) != "") {
+		return RecordPage{}, ErrForbidden
+	}
+	query, err := normalizeInventoryQuery(input)
 	if err != nil {
 		return RecordPage{}, err
 	}
-	where, filterArgs := inventoryWhere(query)
+	where, filterArgs := inventoryWhere(query, canViewLocations)
+	args := append(filterArgs, query.PageSize, (query.Page-1)*query.PageSize)
 	var total int
 	if err := service.store.DB().QueryRowContext(ctx, `
 		SELECT COUNT(*)
@@ -58,6 +68,9 @@ func (service *Service) SearchRecords(ctx context.Context, input InventoryQuery)
 		  ON versions.firearm_id = records.id AND versions.version = records.current_version
 		JOIN contacts acquisition_contacts ON acquisition_contacts.id = versions.acquisition_contact_id
 		LEFT JOIN contacts disposition_contacts ON disposition_contacts.id = versions.disposition_contact_id
+		JOIN firearm_possession_states possession ON possession.firearm_id = records.id
+		LEFT JOIN storage_locations current_location ON current_location.id = possession.current_location_id
+		LEFT JOIN contacts current_custodian ON current_custodian.id = possession.current_custodian_contact_id
 	`+where, filterArgs...).Scan(&total); err != nil {
 		return RecordPage{}, fmt.Errorf("count inventory records: %w", err)
 	}
@@ -77,6 +90,7 @@ func (service *Service) SearchRecords(ctx context.Context, input InventoryQuery)
 		if err := scanRecord(rows, &record, &supersedesVersion, &createdByUserID); err != nil {
 			return RecordPage{}, fmt.Errorf("scan inventory record: %w", err)
 		}
+		service.redactPossessionRecord(&record)
 		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
@@ -93,10 +107,11 @@ func (service *Service) DashboardStats(ctx context.Context) (DashboardStats, err
 	var stats DashboardStats
 	err := service.store.DB().QueryRowContext(ctx, `
 		WITH current_versions AS (
-			SELECT records.status, versions.acquisition_date, versions.disposition_date
+			SELECT records.status, versions.acquisition_date, versions.disposition_date, possession.status AS possession_status
 			FROM firearm_records records
 			JOIN firearm_record_versions versions
 			  ON versions.firearm_id = records.id AND versions.version = records.current_version
+			JOIN firearm_possession_states possession ON possession.firearm_id = records.id
 		), warnings AS (
 			SELECT COUNT(*) AS warning_count FROM licenses
 			WHERE expiration_date IS NOT NULL AND expiration_date <= ?
@@ -110,14 +125,23 @@ func (service *Service) DashboardStats(ctx context.Context) (DashboardStats, err
 			COALESCE(SUM(CASE WHEN acquisition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN disposition_date = ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN disposition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
-			(SELECT COALESCE(SUM(warning_count), 0) FROM warnings)
+			(SELECT COALESCE(SUM(warning_count), 0) FROM warnings),
+			COALESCE(SUM(CASE WHEN status = 'on_hand' AND possession_status = 'unknown' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN possession_status IN ('in_transit', 'with_gunsmith', 'on_consignment') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN possession_status IN ('stolen', 'lost') THEN 1 ELSE 0 END), 0)
 		FROM current_versions
 	`, warningDate, warningDate, today, weekStart, today, today, weekStart, today).Scan(
 		&stats.OnHand, &stats.ReceivedToday, &stats.ReceivedWeek,
 		&stats.DisposedToday, &stats.DisposedWeek, &stats.NeedsReview,
+		&stats.UnknownLocation, &stats.AwayFromStorage, &stats.Missing,
 	)
 	if err != nil {
 		return DashboardStats{}, fmt.Errorf("load dashboard stats: %w", err)
+	}
+	if !service.role.CanViewLocations() {
+		stats.UnknownLocation = 0
+		stats.AwayFromStorage = 0
+		stats.Missing = 0
 	}
 	return stats, nil
 }
@@ -157,23 +181,33 @@ func (service *Service) ListManagedValues(ctx context.Context) (ManagedValues, e
 	return values, nil
 }
 
-func normalizeInventoryQuery(input InventoryQuery) (InventoryQuery, []any, error) {
+func normalizeInventoryQuery(input InventoryQuery) (InventoryQuery, error) {
 	input.Search = strings.TrimSpace(input.Search)
 	if len(input.Search) > 120 {
-		return InventoryQuery{}, nil, errors.New("inventory search must not exceed 120 characters")
+		return InventoryQuery{}, errors.New("inventory search must not exceed 120 characters")
 	}
 	if input.BookID != "" {
 		bookID, err := canonicalUUID(input.BookID, "bound book ID")
 		if err != nil {
-			return InventoryQuery{}, nil, err
+			return InventoryQuery{}, err
 		}
 		input.BookID = bookID
+	}
+	if input.LocationID != "" {
+		locationID, err := canonicalUUID(input.LocationID, "storage location ID")
+		if err != nil {
+			return InventoryQuery{}, err
+		}
+		input.LocationID = locationID
 	}
 	if input.Status == "" {
 		input.Status = "on_hand"
 	}
 	if input.Status != "on_hand" && input.Status != "disposed" && input.Status != "all" {
-		return InventoryQuery{}, nil, errors.New("inventory status filter is invalid")
+		return InventoryQuery{}, errors.New("inventory status filter is invalid")
+	}
+	if input.PossessionStatus != "" && input.PossessionStatus != "all" && !validPossessionStatus(PossessionStatus(input.PossessionStatus)) {
+		return InventoryQuery{}, errors.New("possession status filter is invalid")
 	}
 	if input.Page < 1 {
 		input.Page = 1
@@ -184,13 +218,10 @@ func normalizeInventoryQuery(input InventoryQuery) (InventoryQuery, []any, error
 	if input.PageSize > 100 {
 		input.PageSize = 100
 	}
-	where, filterArgs := inventoryWhere(input)
-	_ = where
-	args := append(filterArgs, input.PageSize, (input.Page-1)*input.PageSize)
-	return input, args, nil
+	return input, nil
 }
 
-func inventoryWhere(input InventoryQuery) (string, []any) {
+func inventoryWhere(input InventoryQuery, includeCustody bool) (string, []any) {
 	clauses := []string{"versions.version = records.current_version"}
 	args := make([]any, 0, 8)
 	if input.Status != "all" {
@@ -201,15 +232,28 @@ func inventoryWhere(input InventoryQuery) (string, []any) {
 		clauses = append(clauses, "records.book_id = ?")
 		args = append(args, input.BookID)
 	}
+	if includeCustody && input.PossessionStatus != "" && input.PossessionStatus != "all" {
+		clauses = append(clauses, "possession.status = ?")
+		args = append(args, input.PossessionStatus)
+	}
+	if includeCustody && input.LocationID != "" {
+		clauses = append(clauses, "possession.current_location_id = ?")
+		args = append(args, input.LocationID)
+	}
 	if input.Search != "" {
 		term := "%" + escapeLike(input.Search) + "%"
-		clauses = append(clauses, `(
+		searchClause := `(
 			versions.serial_number LIKE ? ESCAPE '\' OR versions.manufacturer LIKE ? ESCAPE '\' OR
 			versions.importer LIKE ? ESCAPE '\' OR versions.model LIKE ? ESCAPE '\' OR
 			versions.caliber LIKE ? ESCAPE '\' OR versions.firearm_type LIKE ? ESCAPE '\' OR
-			acquisition_contacts.display_name LIKE ? ESCAPE '\' OR disposition_contacts.display_name LIKE ? ESCAPE '\'
-		)`)
-		for range 8 {
+			acquisition_contacts.display_name LIKE ? ESCAPE '\' OR disposition_contacts.display_name LIKE ? ESCAPE '\'`
+		searchFields := 8
+		if includeCustody {
+			searchClause += ` OR current_location.name LIKE ? ESCAPE '\' OR current_custodian.display_name LIKE ? ESCAPE '\'`
+			searchFields = 10
+		}
+		clauses = append(clauses, searchClause+")")
+		for range searchFields {
 			args = append(args, term)
 		}
 	}

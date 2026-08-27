@@ -28,6 +28,7 @@ type pageData struct {
 	CSRFToken        string
 	Organizations    []organizations.Organization
 	Stats            inventory.DashboardStats
+	CanViewLocations bool
 }
 
 type HealthChecker interface {
@@ -133,6 +134,7 @@ func newPageData() pageData {
 	return pageData{
 		OrganizationName: "Demo FFL",
 		CurrentTime:      time.Now().Format("Jan 2, 2006 3:04 PM"),
+		CanViewLocations: true,
 	}
 }
 

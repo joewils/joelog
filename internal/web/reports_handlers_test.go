@@ -101,6 +101,27 @@ func TestPhysicalAuditAndReportBrowserFlow(t *testing.T) {
 	if !strings.Contains(download.Body.String(), "SN-M3-001") || !strings.Contains(download.Body.String(), "SN-M3-002") {
 		t.Fatalf("expected both database records in export, got %q", download.Body.String())
 	}
+
+	reportsPage = performRequest(t, fixture.server, http.MethodGet, "/app/reports", nil, cookies)
+	if !strings.Contains(reportsPage.Body.String(), "Include storage location paths") {
+		t.Fatalf("expected explicit collection location option, got %q", reportsPage.Body.String())
+	}
+	collectionReport := performRequest(t, fixture.server, http.MethodPost, "/app/reports", url.Values{
+		"csrf_token": {formToken(t, reportsPage)}, "report_kind": {"collection_inventory"},
+		"book_id": {fixture.bookID}, "format": {"csv"},
+	}, cookies)
+	if collectionReport.Code != http.StatusSeeOther || collectionReport.Header().Get("Location") != "/app/reports" {
+		t.Fatalf("expected collection report completion redirect, status=%d body=%q", collectionReport.Code, collectionReport.Body.String())
+	}
+	reportsPage = performRequest(t, fixture.server, http.MethodGet, "/app/reports", nil, cookies)
+	collectionMatch := reportDownloadPattern.FindStringSubmatch(reportsPage.Body.String())
+	if len(collectionMatch) != 2 || !strings.Contains(reportsPage.Body.String(), "collection_inventory") {
+		t.Fatalf("expected completed collection report, got %q", reportsPage.Body.String())
+	}
+	collectionDownload := performRequest(t, fixture.server, http.MethodGet, collectionMatch[0], nil, cookies)
+	if collectionDownload.Code != http.StatusOK || !strings.Contains(collectionDownload.Body.String(), "legal_status") || strings.Contains(collectionDownload.Body.String(), "location_path") {
+		t.Fatalf("unexpected default collection report: status=%d body=%q", collectionDownload.Code, collectionDownload.Body.String())
+	}
 }
 
 func TestInspectorInvitationGrantAndRevocationBrowserFlow(t *testing.T) {

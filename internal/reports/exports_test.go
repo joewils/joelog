@@ -102,6 +102,59 @@ func TestQueuedExportsReconcileWithCurrentRecordsAndLockArtifacts(t *testing.T) 
 	}
 }
 
+func TestCollectionInventoryExportRequiresExplicitLocationOptIn(t *testing.T) {
+	fixture := newReportsFixture(t, 1)
+	inventoryService, err := inventory.NewService(fixture.store, reportsOwnerID, organizations.RoleOwner)
+	if err != nil {
+		t.Fatalf("create inventory service: %v", err)
+	}
+	location, err := inventoryService.CreateLocation(context.Background(), inventory.LocationInput{
+		Name: "Home Vault", Kind: inventory.LocationPremises,
+		AddressLine1: "45 Private Lane", City: "Austin", StateCode: "TX", PostalCode: "78701", CountryCode: "US",
+	})
+	if err != nil {
+		t.Fatalf("create collection location: %v", err)
+	}
+	if _, err := inventoryService.ChangePossession(context.Background(), inventory.ChangePossessionInput{
+		RecordID: fixture.records[0].ID, ExpectedVersion: 1,
+		Status: inventory.PossessionStored, LocationID: location.ID,
+	}); err != nil {
+		t.Fatalf("store collection record: %v", err)
+	}
+
+	privateRun, err := fixture.service.RequestCollectionInventoryReport(context.Background(), fixture.book.ID, "csv", false)
+	if err != nil {
+		t.Fatalf("request private collection report: %v", err)
+	}
+	privateArtifact, err := fixture.service.ProcessReport(context.Background(), privateRun.ID)
+	if err != nil {
+		t.Fatalf("process private collection report: %v", err)
+	}
+	privateContent := string(privateArtifact.Content)
+	if privateArtifact.FormatVersion != CollectionInventoryFormatVersion || privateArtifact.RowCount != 1 {
+		t.Fatalf("unexpected private collection artifact: %#v", privateArtifact.ReportRun)
+	}
+	if strings.Contains(privateContent, "location_path") || strings.Contains(privateContent, "Home Vault") || strings.Contains(privateContent, "45 Private Lane") {
+		t.Fatalf("default collection report disclosed location details: %s", privateContent)
+	}
+
+	locationRun, err := fixture.service.RequestCollectionInventoryReport(context.Background(), fixture.book.ID, "csv", true)
+	if err != nil {
+		t.Fatalf("request collection report with locations: %v", err)
+	}
+	locationArtifact, err := fixture.service.ProcessReport(context.Background(), locationRun.ID)
+	if err != nil {
+		t.Fatalf("process collection report with locations: %v", err)
+	}
+	locationContent := string(locationArtifact.Content)
+	if !strings.Contains(locationContent, "location_path") || !strings.Contains(locationContent, "Home Vault") {
+		t.Fatalf("opted-in collection report omitted location: %s", locationContent)
+	}
+	if strings.Contains(locationContent, "45 Private Lane") {
+		t.Fatalf("collection report disclosed a location address: %s", locationContent)
+	}
+}
+
 func assertExportReconciles(t *testing.T, format string, content []byte, correctedID string) {
 	t.Helper()
 	switch format {

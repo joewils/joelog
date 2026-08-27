@@ -31,6 +31,7 @@ var licenseOptionPattern = regexp.MustCompile(`<option value="([0-9a-f-]{36})">M
 var bookOptionPattern = regexp.MustCompile(`<option value="([0-9a-f-]{36})">Handguns 2026</option>`)
 var contactOptionPattern = regexp.MustCompile(`<option value="([0-9a-f-]{36})">Acme Transfers</option>`)
 var inventoryRecordLocationPattern = regexp.MustCompile(`/app/inventory/([0-9a-f-]{36})`)
+var storageLocationOptionPattern = regexp.MustCompile(`<option value="([0-9a-f-]{36})">Home Vault</option>`)
 
 func TestRegistrationOrganizationLogoutAndLoginFlow(t *testing.T) {
 	server := authenticatedTestServer(t, false)
@@ -65,11 +66,16 @@ func TestRegistrationOrganizationLogoutAndLoginFlow(t *testing.T) {
 		"slug":         {"morgan-firearms"},
 		"time_zone":    {"America/Chicago"},
 	}, []*http.Cookie{sessionCookie, csrfCookie})
-	if createdOrganization.Code != http.StatusSeeOther || createdOrganization.Header().Get("Location") != "/app" {
-		t.Fatalf("expected dashboard redirect, got status=%d body=%q", createdOrganization.Code, createdOrganization.Body.String())
+	if createdOrganization.Code != http.StatusSeeOther || createdOrganization.Header().Get("Location") != "/app/inventory" {
+		t.Fatalf("expected inventory redirect, got status=%d body=%q", createdOrganization.Code, createdOrganization.Body.String())
+	}
+	organizationCookie := responseCookie(t, createdOrganization, organizationCookieName)
+	inventoryPage := performRequest(t, server, http.MethodGet, "/app/inventory", nil, []*http.Cookie{sessionCookie, csrfCookie, organizationCookie})
+	if inventoryPage.Code != http.StatusOK || !strings.Contains(inventoryPage.Body.String(), "Personal Firearms") || !strings.Contains(inventoryPage.Body.String(), "add a contact") || strings.Contains(inventoryPage.Body.String(), "Add a bound book") || strings.Contains(inventoryPage.Body.String(), "Forms 4473") {
+		t.Fatalf("expected ready personal inventory without Forms 4473 navigation, got status=%d body=%q", inventoryPage.Code, inventoryPage.Body.String())
 	}
 
-	dashboard := performRequest(t, server, http.MethodGet, "/app", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	dashboard := performRequest(t, server, http.MethodGet, "/app", nil, []*http.Cookie{sessionCookie, csrfCookie, organizationCookie})
 	if dashboard.Code != http.StatusOK || !strings.Contains(dashboard.Body.String(), "Morgan Firearms") || !strings.Contains(dashboard.Body.String(), "Morgan Owner") {
 		t.Fatalf("expected authenticated dashboard, got status=%d body=%q", dashboard.Code, dashboard.Body.String())
 	}
@@ -392,8 +398,8 @@ func TestLicenseAndBoundBookBrowserFlow(t *testing.T) {
 	createBrowserOrganization(t, server, sessionCookie, csrfCookie, "Inventory FFL", "inventory-ffl")
 
 	setupPage := performRequest(t, server, http.MethodGet, "/app/books", nil, []*http.Cookie{sessionCookie, csrfCookie})
-	if setupPage.Code != http.StatusOK || !strings.Contains(setupPage.Body.String(), "Create a license profile to begin") {
-		t.Fatalf("expected empty inventory setup, got status=%d body=%q", setupPage.Code, setupPage.Body.String())
+	if setupPage.Code != http.StatusOK || !strings.Contains(setupPage.Body.String(), "Personal Collection") || !strings.Contains(setupPage.Body.String(), "Personal Firearms") {
+		t.Fatalf("expected default personal inventory setup, got status=%d body=%q", setupPage.Code, setupPage.Body.String())
 	}
 	withoutCSRF := performRequest(t, server, http.MethodPost, "/app/licenses", url.Values{"display_name": {"Denied"}}, []*http.Cookie{sessionCookie})
 	if withoutCSRF.Code != http.StatusForbidden {
@@ -448,12 +454,26 @@ func TestLicenseAndBoundBookBrowserFlow(t *testing.T) {
 	if !strings.Contains(contactDirectory.Body.String(), "Acme Transfers") || !strings.Contains(contactDirectory.Body.String(), "1-23-ACME") {
 		t.Fatalf("expected normalized contact, got %q", contactDirectory.Body.String())
 	}
+	locationsPage := performRequest(t, server, http.MethodGet, "/app/locations", nil, []*http.Cookie{sessionCookie, csrfCookie})
+	withoutLocationCSRF := performRequest(t, server, http.MethodPost, "/app/locations", url.Values{"name": {"Denied"}}, []*http.Cookie{sessionCookie})
+	if withoutLocationCSRF.Code != http.StatusForbidden {
+		t.Fatalf("expected location CSRF denial, got %d", withoutLocationCSRF.Code)
+	}
+	createdLocation := performRequest(t, server, http.MethodPost, "/app/locations", url.Values{
+		"csrf_token": {formToken(t, locationsPage)}, "name": {"Home Vault"}, "location_kind": {"premises"},
+		"address_line1": {"10 Private Way"}, "city": {"Austin"}, "state_code": {"TX"},
+		"postal_code": {"78701"}, "country_code": {"US"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	if createdLocation.Code != http.StatusSeeOther || createdLocation.Header().Get("Location") != "/app/locations" {
+		t.Fatalf("expected location redirect, got status=%d body=%q", createdLocation.Code, createdLocation.Body.String())
+	}
 
 	inventoryPage := performRequest(t, server, http.MethodGet, "/app/inventory", nil, []*http.Cookie{sessionCookie, csrfCookie})
 	bookMatch := bookOptionPattern.FindStringSubmatch(inventoryPage.Body.String())
 	contactMatch := contactOptionPattern.FindStringSubmatch(inventoryPage.Body.String())
-	if len(bookMatch) != 2 || len(contactMatch) != 2 {
-		t.Fatalf("expected acquisition book and contact options, got %q", inventoryPage.Body.String())
+	locationMatch := storageLocationOptionPattern.FindStringSubmatch(inventoryPage.Body.String())
+	if len(bookMatch) != 2 || len(contactMatch) != 2 || len(locationMatch) != 2 {
+		t.Fatalf("expected acquisition book, contact, and location options, got %q", inventoryPage.Body.String())
 	}
 	withoutAcquisitionCSRF := performRequest(t, server, http.MethodPost, "/app/inventory/acquisitions", url.Values{
 		"book_id": {bookMatch[1]}, "serial_number": {"DENIED"},
@@ -465,7 +485,7 @@ func TestLicenseAndBoundBookBrowserFlow(t *testing.T) {
 	acquired := performRequest(t, server, http.MethodPost, "/app/inventory/acquisitions", url.Values{
 		"csrf_token": {formToken(t, inventoryPage)}, "book_id": {bookMatch[1]}, "serial_number": {"sn-browser-1"},
 		"manufacturer": {"Ruger"}, "model": {"Mark IV"}, "caliber": {".22 LR"}, "firearm_type": {"Pistol"},
-		"acquisition_date": {today}, "acquisition_contact_id": {contactMatch[1]}, "purchase_price": {"425.50"},
+		"acquisition_date": {today}, "acquisition_contact_id": {contactMatch[1]}, "initial_location_id": {locationMatch[1]}, "purchase_price": {"425.50"},
 	}, []*http.Cookie{sessionCookie, csrfCookie})
 	recordMatch := inventoryRecordLocationPattern.FindStringSubmatch(acquired.Header().Get("Location"))
 	if acquired.Code != http.StatusSeeOther || len(recordMatch) != 2 {
@@ -483,6 +503,20 @@ func TestLicenseAndBoundBookBrowserFlow(t *testing.T) {
 	}
 
 	detail := performRequest(t, server, http.MethodGet, recordPath, nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if !strings.Contains(detail.Body.String(), "Physical custody") || !strings.Contains(detail.Body.String(), "Home Vault") || !strings.Contains(detail.Body.String(), "stored") {
+		t.Fatalf("expected initial stored possession, got %q", detail.Body.String())
+	}
+	moved := performRequest(t, server, http.MethodPost, recordPath+"/possession", url.Values{
+		"csrf_token": {formToken(t, detail)}, "expected_version": {"1"}, "possession_status": {"with_gunsmith"},
+		"custodian_contact_id": {contactMatch[1]}, "notes": {"Barrel service"},
+	}, []*http.Cookie{sessionCookie, csrfCookie})
+	if moved.Code != http.StatusSeeOther || moved.Header().Get("Location") != recordPath {
+		t.Fatalf("expected possession redirect, got status=%d body=%q", moved.Code, moved.Body.String())
+	}
+	detail = performRequest(t, server, http.MethodGet, recordPath, nil, []*http.Cookie{sessionCookie, csrfCookie})
+	if !strings.Contains(detail.Body.String(), "with_gunsmith") || !strings.Contains(detail.Body.String(), "Barrel service") || !strings.Contains(detail.Body.String(), "Acme Transfers") {
+		t.Fatalf("expected gunsmith custody timeline, got %q", detail.Body.String())
+	}
 	corrected := performRequest(t, server, http.MethodPost, recordPath+"/corrections", url.Values{
 		"csrf_token": {formToken(t, detail)}, "reason": {"Corrected model from source document"},
 		"serial_number": {"SN-BROWSER-1"}, "manufacturer": {"Ruger"}, "model": {"Mark IV Target"},

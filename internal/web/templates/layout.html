@@ -23,11 +23,11 @@
       <nav class="mt-5 flex gap-2 overflow-x-auto pb-1 lg:block lg:space-y-1" aria-label="Primary navigation">
         <a class="block whitespace-nowrap rounded-r border-l-2 border-claude-accent bg-claude-user-bubble px-3 py-2 text-sm font-semibold text-claude-text" href="/app" aria-current="page">Overview</a>
         <a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/app/inventory">Inventory</a>
+        {{if .CanViewLocations}}<a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/app/locations">Locations</a>{{end}}
         <a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/app/books">Bound books</a>
         <a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/app/contacts">Contacts</a>
         <a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/app/audits">Audits</a>
         <a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/app/reports">Reports</a>
-        <a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/app/forms-4473">Forms 4473</a>
         {{if .OrganizationID}}<a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/organizations/{{.OrganizationID}}/members">Sharing</a>{{end}}
         <a class="block whitespace-nowrap rounded-r border-l-2 border-transparent px-3 py-2 text-sm text-claude-muted hover:bg-claude-user-bubble hover:text-claude-text" href="/account/mfa">Account security</a>
       </nav>

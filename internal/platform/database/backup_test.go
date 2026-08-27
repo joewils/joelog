@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,6 +65,62 @@ func TestBackupVerifyAndRestoreIncludesWALWrites(t *testing.T) {
 	var count int
 	if err := restoredTenant.DB().QueryRow(`SELECT COUNT(*) FROM outbox_events WHERE id = 'before-backup'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("expected WAL write in restored snapshot, count=%d error=%v", count, err)
+	}
+}
+
+func TestBackupVerificationRejectsInconsistentPossessionProjection(t *testing.T) {
+	root := t.TempDir()
+	manager, err := Open(context.Background(), Options{DataDir: filepath.Join(root, "live"), MaxTenantHandles: 1, BusyTimeout: time.Second})
+	if err != nil {
+		t.Fatalf("open manager: %v", err)
+	}
+	defer manager.Close()
+	if _, err := manager.Control().Exec(`INSERT INTO organizations (id, slug, display_name, status) VALUES (?, 'projection-test', 'Projection Test', 'active')`, backupOrganizationID); err != nil {
+		t.Fatalf("create organization: %v", err)
+	}
+	if err := manager.ProvisionTenant(context.Background(), backupOrganizationID); err != nil {
+		t.Fatalf("provision tenant: %v", err)
+	}
+	store, err := manager.OpenTenant(context.Background(), backupOrganizationID)
+	if err != nil {
+		t.Fatalf("open tenant: %v", err)
+	}
+	const actorID = "018f47f0-7b5a-7c36-a9a1-ec295b719411"
+	if _, err := store.DB().Exec(`
+		INSERT INTO licenses (id, display_name, license_type, created_by_user_id)
+		VALUES ('018f47f0-7b5a-7c36-a9a1-ec295b719412', 'Backup License', 'personal', ?);
+		INSERT INTO bound_books (id, license_id, display_name, category, created_by_user_id)
+		VALUES ('018f47f0-7b5a-7c36-a9a1-ec295b719413', '018f47f0-7b5a-7c36-a9a1-ec295b719412', 'Backup Book', 'mixed', ?);
+		INSERT INTO contacts (id, contact_type, display_name, address_line1, city, state_code, postal_code, created_by_user_id)
+		VALUES ('018f47f0-7b5a-7c36-a9a1-ec295b719414', 'person', 'Backup Contact', '1 Main Street', 'Austin', 'TX', '78701', ?);
+		INSERT INTO firearm_records (id, book_id, record_number, status, current_version, created_by_user_id)
+		VALUES ('018f47f0-7b5a-7c36-a9a1-ec295b719415', '018f47f0-7b5a-7c36-a9a1-ec295b719413', 1, 'on_hand', 1, ?);
+		INSERT INTO firearm_record_versions (
+			firearm_id, version, change_kind, serial_number, manufacturer, model, caliber,
+			firearm_type, acquisition_date, acquisition_contact_id, created_by_user_id
+		) VALUES (
+			'018f47f0-7b5a-7c36-a9a1-ec295b719415', 1, 'acquisition', 'BROKEN-PROJECTION',
+			'Maker', 'Model', '9mm', 'Pistol', '2026-01-01', '018f47f0-7b5a-7c36-a9a1-ec295b719414', ?
+		)
+	`, actorID, actorID, actorID, actorID, actorID); err != nil {
+		t.Fatalf("seed firearm without possession projection: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close tenant: %v", err)
+	}
+	backupDirectory, _, err := manager.CreateBackup(context.Background(), filepath.Join(root, "backups"))
+	if err != nil {
+		t.Fatalf("create inconsistent backup: %v", err)
+	}
+	if _, err := VerifyBackup(context.Background(), backupDirectory); err == nil || !strings.Contains(err.Error(), "inconsistent possession projections") {
+		t.Fatalf("expected possession projection verification failure, got %v", err)
+	}
+	restoredDir := filepath.Join(root, "restored")
+	if err := RestoreBackup(context.Background(), backupDirectory, restoredDir); err == nil || !strings.Contains(err.Error(), "inconsistent possession projections") {
+		t.Fatalf("expected restore projection failure, got %v", err)
+	}
+	if _, err := os.Stat(restoredDir); !os.IsNotExist(err) {
+		t.Fatalf("restore published an inconsistent destination: %v", err)
 	}
 }
 

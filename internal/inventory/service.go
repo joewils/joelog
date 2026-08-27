@@ -207,6 +207,63 @@ func (service *Service) CreateBook(ctx context.Context, input BookInput) (BoundB
 	return book, nil
 }
 
+func (service *Service) BootstrapPersonalCollection(ctx context.Context) (License, BoundBook, error) {
+	if !service.role.CanWriteInventory() {
+		return License{}, BoundBook{}, ErrForbidden
+	}
+	licenseID, err := uuid.NewV7()
+	if err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("generate personal license ID: %w", err)
+	}
+	bookID, err := uuid.NewV7()
+	if err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("generate personal book ID: %w", err)
+	}
+	license := License{ID: licenseID.String(), DisplayName: "Personal Collection", LicenseType: LicensePersonal}
+	book := BoundBook{
+		ID: bookID.String(), LicenseID: license.ID, DisplayName: "Personal Firearms",
+		Category: BookMixed, Status: "active", NextRecordNumber: 1,
+	}
+	tx, err := service.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("begin personal collection bootstrap: %w", err)
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO licenses (id, display_name, license_type, created_by_user_id)
+		VALUES (?, ?, ?, ?)
+		RETURNING created_at
+	`, license.ID, license.DisplayName, license.LicenseType, service.actorID).Scan(&license.CreatedAt); err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("create personal license: %w", err)
+	}
+	if err := service.appendAudit(ctx, tx, "license.created", "license", license.ID, map[string]any{
+		"display_name": license.DisplayName,
+		"license_type": license.LicenseType,
+	}); err != nil {
+		return License{}, BoundBook{}, err
+	}
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO bound_books (id, license_id, display_name, category, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING created_at
+	`, book.ID, book.LicenseID, book.DisplayName, book.Category, service.actorID).Scan(&book.CreatedAt); err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("create personal bound book: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO book_sequences (book_id, next_record_number) VALUES (?, 1)`, book.ID); err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("initialize personal book sequence: %w", err)
+	}
+	if err := service.appendAudit(ctx, tx, "bound_book.created", "bound_book", book.ID, map[string]any{
+		"category":   book.Category,
+		"license_id": book.LicenseID,
+	}); err != nil {
+		return License{}, BoundBook{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("commit personal collection bootstrap: %w", err)
+	}
+	return license, book, nil
+}
+
 func (service *Service) ListLicenses(ctx context.Context) ([]License, error) {
 	rows, err := service.store.DB().QueryContext(ctx, `
 		SELECT l.id, l.display_name, COALESCE(l.license_number, ''), l.license_type,

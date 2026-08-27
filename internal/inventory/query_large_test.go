@@ -54,6 +54,9 @@ func TestInventorySearchAgainstTenThousandRecordFixture(t *testing.T) {
 		if _, err := versionStatement.Exec(recordID.String(), fmt.Sprintf("LOAD-%05d", index), manufacturer, fmt.Sprintf("Model %d", index%25), contact.ID, ownerID); err != nil {
 			t.Fatalf("insert fixture version %d: %v", index, err)
 		}
+		if _, err := service.initializePossession(context.Background(), tx, recordID.String(), ""); err != nil {
+			t.Fatalf("initialize fixture possession %d: %v", index, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit large fixture: %v", err)

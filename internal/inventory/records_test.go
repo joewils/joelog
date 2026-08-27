@@ -63,6 +63,10 @@ func TestFirearmLifecyclePreservesVersionsAndBookSequence(t *testing.T) {
 	if disposed.Status != "disposed" || disposed.Version != 3 || disposed.ChangeKind != "disposition" {
 		t.Fatalf("expected disposed version 3, got %#v", disposed)
 	}
+	possession, err := service.CurrentPossession(context.Background(), first.ID)
+	if err != nil || possession.Status != PossessionDisposed || possession.LocationID != "" || possession.Version != 2 {
+		t.Fatalf("expected linked disposed possession state, state=%#v error=%v", possession, err)
+	}
 	if _, err := service.Dispose(context.Background(), DispositionInput{
 		RecordID: first.ID, DispositionDate: "2026-08-21", DispositionContactID: contact.ID,
 	}); !errors.Is(err, ErrAlreadyDisposed) {

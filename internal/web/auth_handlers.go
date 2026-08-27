@@ -13,6 +13,7 @@ import (
 
 	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
+	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/platform/malware"
 )
@@ -213,8 +214,22 @@ func (handlers *authHandlers) createOrganization(response http.ResponseWriter, r
 		})
 		return
 	}
+	store, err := handlers.tenants.OpenTenant(request.Context(), organization.ID)
+	if err == nil {
+		defer store.Close()
+		var inventoryService *inventory.Service
+		inventoryService, err = inventory.NewService(store, user.ID, organizations.RoleOwner)
+		if err == nil {
+			_, _, err = inventoryService.BootstrapPersonalCollection(request.Context())
+		}
+	}
+	if err != nil {
+		handlers.logger.Error("bootstrap personal collection", "request_id", RequestID(request.Context()), "organization_id", organization.ID, "error", err)
+		http.Error(response, "initialize personal collection", http.StatusInternalServerError)
+		return
+	}
 	handlers.setOrganizationCookie(response, organization.ID)
-	http.Redirect(response, request, "/app", http.StatusSeeOther)
+	http.Redirect(response, request, "/app/inventory", http.StatusSeeOther)
 }
 
 func (handlers *authHandlers) switchOrganization(response http.ResponseWriter, request *http.Request) {
@@ -270,6 +285,7 @@ func (handlers *authHandlers) dashboard(response http.ResponseWriter, request *h
 		CSRFToken:        token,
 		Organizations:    userOrganizations,
 		Stats:            stats,
+		CanViewLocations: organizations.Role(organization.Role).CanViewLocations(),
 	})
 }
 
@@ -285,7 +301,8 @@ func (handlers *authHandlers) dashboardStats(response http.ResponseWriter, reque
 		http.Error(response, "load inventory statistics", http.StatusInternalServerError)
 		return
 	}
-	handlers.render(response, http.StatusOK, "stats", pageData{Stats: stats})
+	role := organizations.Role(currentOrganization(request.Context()).Role)
+	handlers.render(response, http.StatusOK, "stats", pageData{Stats: stats, CanViewLocations: role.CanViewLocations()})
 }
 
 func (handlers *authHandlers) setOrganizationCookie(response http.ResponseWriter, organizationID string) {

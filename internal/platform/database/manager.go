@@ -2,7 +2,9 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
@@ -14,7 +16,7 @@ import (
 	"time"
 
 	"github.com/pressly/goose/v3"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 const (
@@ -26,6 +28,22 @@ const (
 var migrationFiles embed.FS
 
 var migrationMu sync.Mutex
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("joeffl_sha256", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		var value []byte
+		switch typed := args[0].(type) {
+		case string:
+			value = []byte(typed)
+		case []byte:
+			value = typed
+		default:
+			return nil, fmt.Errorf("joeffl_sha256 requires text or blob input")
+		}
+		digest := sha256.Sum256(value)
+		return digest[:], nil
+	})
+}
 
 type Options struct {
 	DataDir          string

@@ -173,6 +173,7 @@ Initial entities:
 - `custom_domains`, `domain_verification_attempts`
 - `licenses`, `bound_books`, `book_sequences`
 - `firearms`, `acquisitions`, `dispositions`, `record_versions`
+- `storage_locations`, `firearm_possession_states`, `firearm_possession_events`
 - `contacts`, `contact_licenses`, `managed_list_values`
 - `form_4473`, `form_4473_firearms`, `nics_checks`, `signatures`
 - `documents`, `document_links`, `upload_scans`
@@ -184,6 +185,8 @@ Initial entities:
 Use application-generated UUIDv7/ULID-style IDs so identifiers are unique across SQLite files. Allocate required sequential book record numbers from a counter table inside a short `BEGIN IMMEDIATE` transaction. Store legal record timestamps in UTC while retaining the organization time zone used to render and interpret dates.
 
 Acquisition/disposition records are append-versioned. A correction creates a new version and an immutable audit event; it never overwrites historical values. Finalized 4473 snapshots and signatures are immutable and content-hashed.
+
+Location and physical custody use a separate current-state projection and append-only event timeline so ordinary movements never rewrite regulated A&D history. See the [location and possession tracking plan](docs/location-possession-plan.md).
 
 Use SQLite FTS5 for tenant-local firearm and contact search, and JSON functions only for metadata that does not require relational constraints. Keep regulated fields in typed columns. Inspect query plans for large tenant fixtures and add explicit indexes rather than relying on automatic indexes.
 
@@ -340,6 +343,7 @@ Exit gate: production readiness review and documented out-of-business/export pro
 ## 12. Immediate Backlog
 
 1. Finalize the product name, primary platform domain, supported FFL types, and launch jurisdiction.
-2. Obtain firearms-compliance specialist review for the M2 bound-book workflow.
-3. Obtain independent legal/compliance approval for the versioned M6 form definition and transaction lifecycle.
-4. Complete the M4 and M6 independent security assessments before regulated use.
+2. Deliver Phase 1 of the [location and possession tracking plan](docs/location-possession-plan.md).
+3. Obtain firearms-compliance specialist review for the M2 bound-book workflow and Phase 2 possession rules.
+4. Obtain independent legal/compliance approval for the versioned M6 form definition and transaction lifecycle.
+5. Complete the M4 and M6 independent security assessments before regulated use.

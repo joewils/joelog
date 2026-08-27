@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/inventory"
@@ -26,8 +27,10 @@ type inventoryPageData struct {
 	OrganizationName string
 	CSRFToken        string
 	CanWrite         bool
+	CanViewLocations bool
 	Books            []inventory.BoundBook
 	Contacts         []inventory.Contact
+	Locations        []inventory.StorageLocation
 	ManagedValues    inventory.ManagedValues
 	Page             inventory.RecordPage
 	Query            inventory.InventoryQuery
@@ -48,15 +51,20 @@ type contactsPageData struct {
 }
 
 type recordPageData struct {
-	OrganizationName string
-	CSRFToken        string
-	CanWrite         bool
-	Record           inventory.Record
-	History          []inventory.RecordVersion
-	Documents        []documents.Document
-	Contacts         []inventory.Contact
-	PurchasePrice    string
-	Error            string
+	OrganizationName  string
+	CSRFToken         string
+	CanWrite          bool
+	CanViewLocations  bool
+	CanReportIncident bool
+	Record            inventory.Record
+	History           []inventory.RecordVersion
+	Possession        inventory.PossessionState
+	PossessionHistory []inventory.PossessionEvent
+	Locations         []inventory.StorageLocation
+	Documents         []documents.Document
+	Contacts          []inventory.Contact
+	PurchasePrice     string
+	Error             string
 }
 
 func (handlers *authHandlers) registerInventory(mux *http.ServeMux) {
@@ -68,12 +76,18 @@ func (handlers *authHandlers) registerInventory(mux *http.ServeMux) {
 	mux.Handle("POST /app/books", wrap(handlers.createBoundBook))
 	mux.Handle("GET /app/contacts", wrap(handlers.showContacts))
 	mux.Handle("POST /app/contacts", wrap(handlers.createContact))
+	mux.Handle("GET /app/locations", wrap(handlers.showLocations))
+	mux.Handle("POST /app/locations", wrap(handlers.createLocation))
+	mux.Handle("POST /app/locations/{locationID}", wrap(handlers.updateLocation))
+	mux.Handle("POST /app/locations/{locationID}/deactivate", wrap(handlers.deactivateLocation))
 	mux.Handle("GET /app/inventory", wrap(handlers.showInventory))
 	mux.Handle("POST /app/inventory/acquisitions", wrap(handlers.createAcquisition))
 	mux.Handle("GET /app/inventory/{recordID}", wrap(handlers.showRecord))
 	mux.Handle("GET /app/inventory/{recordID}/clone", wrap(handlers.cloneRecord))
 	mux.Handle("POST /app/inventory/{recordID}/disposition", wrap(handlers.disposeRecord))
 	mux.Handle("POST /app/inventory/{recordID}/corrections", wrap(handlers.correctRecord))
+	mux.Handle("POST /app/inventory/{recordID}/possession", wrap(handlers.changePossession))
+	mux.Handle("POST /app/inventory/{recordID}/possession/corrections", wrap(handlers.correctPossession))
 }
 
 func (handlers *authHandlers) showContacts(response http.ResponseWriter, request *http.Request) {
@@ -116,7 +130,7 @@ func (handlers *authHandlers) createAcquisition(response http.ResponseWriter, re
 	}
 	purchasePrice, err := parseOptionalMoney(request.PostFormValue("purchase_price"))
 	input := inventory.AcquisitionInput{
-		BookID: request.PostFormValue("book_id"), SerialNumber: request.PostFormValue("serial_number"),
+		BookID: request.PostFormValue("book_id"), InitialLocationID: request.PostFormValue("initial_location_id"), SerialNumber: request.PostFormValue("serial_number"),
 		Manufacturer: request.PostFormValue("manufacturer"), Importer: request.PostFormValue("importer"),
 		Model: request.PostFormValue("model"), Caliber: request.PostFormValue("caliber"), FirearmType: request.PostFormValue("firearm_type"),
 		AcquisitionDate: request.PostFormValue("acquisition_date"), AcquisitionContactID: request.PostFormValue("acquisition_contact_id"),
@@ -206,6 +220,71 @@ func (handlers *authHandlers) correctRecord(response http.ResponseWriter, reques
 	http.Redirect(response, request, "/app/inventory/"+request.PathValue("recordID"), http.StatusSeeOther)
 }
 
+func (handlers *authHandlers) changePossession(response http.ResponseWriter, request *http.Request) {
+	request.Body = http.MaxBytesReader(response, request.Body, 16<<10)
+	if !handlers.csrf.valid(request) {
+		http.Error(response, "invalid form token", http.StatusForbidden)
+		return
+	}
+	expectedVersion, err := strconv.ParseInt(request.PostFormValue("expected_version"), 10, 64)
+	if err == nil {
+		var effectiveAt time.Time
+		effectiveAt, err = parsePossessionTime(request.PostFormValue("effective_at"))
+		if err == nil {
+			service, serviceErr := requestInventoryService(request)
+			if serviceErr != nil {
+				err = serviceErr
+			} else {
+				_, err = service.ChangePossession(request.Context(), inventory.ChangePossessionInput{
+					RecordID: request.PathValue("recordID"), ExpectedVersion: expectedVersion,
+					Status:     inventory.PossessionStatus(request.PostFormValue("possession_status")),
+					LocationID: request.PostFormValue("location_id"), CustodianContactID: request.PostFormValue("custodian_contact_id"),
+					EffectiveAt: effectiveAt, Notes: request.PostFormValue("notes"),
+				})
+			}
+		}
+	}
+	if err != nil {
+		handlers.renderRecord(response, request, inventoryErrorStatus(err), err.Error())
+		return
+	}
+	http.Redirect(response, request, "/app/inventory/"+request.PathValue("recordID"), http.StatusSeeOther)
+}
+
+func (handlers *authHandlers) correctPossession(response http.ResponseWriter, request *http.Request) {
+	request.Body = http.MaxBytesReader(response, request.Body, 16<<10)
+	if !handlers.csrf.valid(request) {
+		http.Error(response, "invalid form token", http.StatusForbidden)
+		return
+	}
+	expectedVersion, err := strconv.ParseInt(request.PostFormValue("expected_version"), 10, 64)
+	if err == nil {
+		var effectiveAt time.Time
+		effectiveAt, err = parsePossessionTime(request.PostFormValue("effective_at"))
+		if err == nil {
+			service, serviceErr := requestInventoryService(request)
+			if serviceErr != nil {
+				err = serviceErr
+			} else {
+				_, err = service.CorrectPossession(request.Context(), inventory.CorrectPossessionInput{
+					CorrectsEventID: request.PostFormValue("corrects_event_id"),
+					ChangePossessionInput: inventory.ChangePossessionInput{
+						RecordID: request.PathValue("recordID"), ExpectedVersion: expectedVersion,
+						Status:     inventory.PossessionStatus(request.PostFormValue("possession_status")),
+						LocationID: request.PostFormValue("location_id"), CustodianContactID: request.PostFormValue("custodian_contact_id"),
+						EffectiveAt: effectiveAt, Notes: request.PostFormValue("notes"),
+					},
+				})
+			}
+		}
+	}
+	if err != nil {
+		handlers.renderRecord(response, request, inventoryErrorStatus(err), err.Error())
+		return
+	}
+	http.Redirect(response, request, "/app/inventory/"+request.PathValue("recordID"), http.StatusSeeOther)
+}
+
 func (handlers *authHandlers) renderContacts(response http.ResponseWriter, request *http.Request, status int, message string, input inventory.ContactInput) {
 	service, err := requestInventoryService(request)
 	if err != nil {
@@ -252,10 +331,20 @@ func (handlers *authHandlers) renderInventory(response http.ResponseWriter, requ
 		http.Error(response, "load managed values", http.StatusInternalServerError)
 		return
 	}
+	role := organizations.Role(currentOrganization(request.Context()).Role)
+	var locations []inventory.StorageLocation
+	if role.CanViewLocations() {
+		locations, err = service.ListLocations(request.Context(), false)
+		if err != nil {
+			http.Error(response, "load storage locations", http.StatusInternalServerError)
+			return
+		}
+	}
 	pageNumber, _ := strconv.Atoi(request.URL.Query().Get("page"))
 	query := inventory.InventoryQuery{
 		Search: request.URL.Query().Get("q"), BookID: request.URL.Query().Get("book"),
-		Status: request.URL.Query().Get("status"), Page: pageNumber,
+		Status: request.URL.Query().Get("status"), PossessionStatus: request.URL.Query().Get("possession"),
+		LocationID: request.URL.Query().Get("location"), Page: pageNumber,
 	}
 	page, err := service.SearchRecords(request.Context(), query)
 	if err != nil {
@@ -277,8 +366,8 @@ func (handlers *authHandlers) renderInventory(response http.ResponseWriter, requ
 	organization := currentOrganization(request.Context())
 	data := inventoryPageData{
 		OrganizationName: organization.DisplayName, CSRFToken: token,
-		CanWrite: organizations.Role(organization.Role).CanWriteInventory(), Books: flattenBooks(licenses),
-		Contacts: contacts, ManagedValues: managedValues, Page: page, Query: query,
+		CanWrite: role.CanWriteInventory(), CanViewLocations: role.CanViewLocations(), Books: flattenBooks(licenses),
+		Contacts: contacts, Locations: locations, ManagedValues: managedValues, Page: page, Query: query,
 		Error: message, Input: input, InputPrice: formatMoneyInput(input.PurchasePriceCents),
 	}
 	if page.Page > 1 {
@@ -324,6 +413,23 @@ func (handlers *authHandlers) renderRecord(response http.ResponseWriter, request
 		http.Error(response, "load contacts", http.StatusInternalServerError)
 		return
 	}
+	role := organizations.Role(currentOrganization(request.Context()).Role)
+	var possession inventory.PossessionState
+	var possessionHistory []inventory.PossessionEvent
+	var locations []inventory.StorageLocation
+	if role.CanViewLocations() {
+		possession, err = service.CurrentPossession(request.Context(), record.ID)
+		if err == nil {
+			possessionHistory, err = service.PossessionHistory(request.Context(), record.ID)
+		}
+		if err == nil {
+			locations, err = service.ListLocations(request.Context(), false)
+		}
+		if err != nil {
+			http.Error(response, "load firearm possession", http.StatusInternalServerError)
+			return
+		}
+	}
 	token, err := handlers.csrf.token(response, request)
 	if err != nil {
 		http.Error(response, "create form token", http.StatusInternalServerError)
@@ -332,8 +438,9 @@ func (handlers *authHandlers) renderRecord(response http.ResponseWriter, request
 	organization := currentOrganization(request.Context())
 	handlers.render(response, status, "record", recordPageData{
 		OrganizationName: organization.DisplayName, CSRFToken: token,
-		CanWrite: organizations.Role(organization.Role).CanWriteInventory(), Record: record,
-		History: history, Documents: recordDocuments, Contacts: contacts, PurchasePrice: formatMoneyInput(record.PurchasePriceCents), Error: message,
+		CanWrite: role.CanWriteInventory(), CanViewLocations: role.CanViewLocations(), CanReportIncident: role.CanReportPossessionIncident(), Record: record,
+		History: history, Possession: possession, PossessionHistory: possessionHistory, Locations: locations,
+		Documents: recordDocuments, Contacts: contacts, PurchasePrice: formatMoneyInput(record.PurchasePriceCents), Error: message,
 	})
 }
 
@@ -356,8 +463,26 @@ func inventoryPageURL(query inventory.InventoryQuery, page int) string {
 	if query.Status != "" {
 		values.Set("status", query.Status)
 	}
+	if query.PossessionStatus != "" {
+		values.Set("possession", query.PossessionStatus)
+	}
+	if query.LocationID != "" {
+		values.Set("location", query.LocationID)
+	}
 	values.Set("page", strconv.Itoa(page))
 	return "/app/inventory?" + values.Encode()
+}
+
+func parsePossessionTime(value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	parsed, err := time.ParseInLocation("2006-01-02T15:04", value, time.UTC)
+	if err != nil {
+		return time.Time{}, errors.New("possession effective time is invalid")
+	}
+	return parsed, nil
 }
 
 func parseOptionalMoney(value string) (*int64, error) {
@@ -498,6 +623,9 @@ func requestInventoryService(request *http.Request) (*inventory.Service, error) 
 func inventoryErrorStatus(err error) int {
 	if errors.Is(err, inventory.ErrForbidden) {
 		return http.StatusForbidden
+	}
+	if errors.Is(err, inventory.ErrInventoryConflict) {
+		return http.StatusConflict
 	}
 	return http.StatusUnprocessableEntity
 }

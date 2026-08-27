@@ -53,6 +53,9 @@ func TestDashboardIncludesHTMXStats(t *testing.T) {
 	if !strings.Contains(response.Body.String(), `hx-get="/app/dashboard/stats"`) {
 		t.Fatal("expected dashboard to include the HTMX stats endpoint")
 	}
+	if strings.Contains(response.Body.String(), "Forms 4473") {
+		t.Fatal("expected dashboard to hide Forms 4473 navigation")
+	}
 }
 
 func TestDashboardStatsPartial(t *testing.T) {

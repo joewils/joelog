@@ -355,6 +355,52 @@ func verifySQLiteSnapshot(ctx context.Context, path, organizationID string) erro
 		if err := db.QueryRowContext(ctx, `SELECT organization_id FROM tenant_metadata WHERE singleton = 1`).Scan(&stored); err != nil || stored != organizationID {
 			return errors.New("tenant backup binding does not match its manifest")
 		}
+		if err := verifyPossessionProjectionSnapshot(ctx, db); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyPossessionProjectionSnapshot(ctx context.Context, db *sql.DB) error {
+	var hasPossessionSchema int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM sqlite_master
+		WHERE type = 'table' AND name IN ('firearm_possession_events', 'firearm_possession_states')
+	`).Scan(&hasPossessionSchema); err != nil {
+		return fmt.Errorf("inspect possession schema: %w", err)
+	}
+	if hasPossessionSchema == 0 {
+		return nil
+	}
+	if hasPossessionSchema != 2 {
+		return errors.New("tenant backup has an incomplete possession schema")
+	}
+	var mismatches int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM firearm_records records
+		LEFT JOIN firearm_possession_states states ON states.firearm_id = records.id
+		LEFT JOIN firearm_possession_events events ON events.id = states.last_event_id
+		WHERE states.firearm_id IS NULL
+		   OR events.id IS NULL
+		   OR states.status != events.to_status
+		   OR COALESCE(states.current_location_id, '') != COALESCE(events.to_location_id, '')
+		   OR COALESCE(states.current_custodian_contact_id, '') != CASE
+		       WHEN events.to_status IN ('with_gunsmith', 'on_consignment') THEN COALESCE(events.custodian_contact_id, '')
+		       ELSE ''
+		   END
+		   OR states.version != (SELECT COUNT(*) FROM firearm_possession_events counted WHERE counted.firearm_id = records.id)
+		   OR states.last_event_id != (
+		       SELECT latest.id FROM firearm_possession_events latest
+		       WHERE latest.firearm_id = records.id
+		       ORDER BY latest.recorded_at DESC, latest.id DESC LIMIT 1
+		   )
+	`).Scan(&mismatches); err != nil {
+		return fmt.Errorf("verify possession projection: %w", err)
+	}
+	if mismatches != 0 {
+		return fmt.Errorf("tenant backup has %d inconsistent possession projections", mismatches)
 	}
 	return nil
 }

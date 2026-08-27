@@ -147,10 +147,18 @@ func (handlers *authHandlers) createReport(response http.ResponseWriter, request
 	}
 	service, err := requestReportsService(request)
 	var run reports.ReportRun
-	if err == nil && request.PostFormValue("report_kind") == "barcode_labels" {
-		run, err = service.RequestBarcodeLabels(request.Context(), request.PostFormValue("book_id"))
-	} else if err == nil {
-		run, err = service.RequestBoundBookReport(request.Context(), request.PostFormValue("book_id"), request.PostFormValue("format"))
+	if err == nil {
+		switch request.PostFormValue("report_kind") {
+		case "barcode_labels":
+			run, err = service.RequestBarcodeLabels(request.Context(), request.PostFormValue("book_id"))
+		case "collection_inventory":
+			run, err = service.RequestCollectionInventoryReport(
+				request.Context(), request.PostFormValue("book_id"), request.PostFormValue("format"),
+				request.PostFormValue("include_location") == "true",
+			)
+		default:
+			run, err = service.RequestBoundBookReport(request.Context(), request.PostFormValue("book_id"), request.PostFormValue("format"))
+		}
 	}
 	if err == nil {
 		_, err = service.ProcessReport(request.Context(), run.ID)

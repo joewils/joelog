@@ -23,6 +23,7 @@ import (
 )
 
 const BoundBookFormatVersion = "joeffl-bound-book-v1"
+const CollectionInventoryFormatVersion = "joelog-collection-inventory-v1"
 
 type ReportRun struct {
 	ID            string
@@ -37,6 +38,7 @@ type ReportRun struct {
 	RowCount      int
 	Filename      string
 	LastError     string
+	OptionsJSON   string
 }
 
 type ReportArtifact struct {
@@ -75,15 +77,47 @@ type BoundBookRow struct {
 	DispositionFFL     string `json:"disposition_ffl,omitempty" xml:"disposition-ffl,omitempty"`
 }
 
+type CollectionInventoryExport struct {
+	FormatVersion    string                   `json:"format_version"`
+	BookID           string                   `json:"book_id"`
+	BookName         string                   `json:"book_name"`
+	IncludesLocation bool                     `json:"includes_location"`
+	Records          []CollectionInventoryRow `json:"records"`
+}
+
+type CollectionInventoryRow struct {
+	RecordID         string `json:"record_id"`
+	RecordNumber     int64  `json:"record_number"`
+	LegalStatus      string `json:"legal_status"`
+	SerialNumber     string `json:"serial_number"`
+	Manufacturer     string `json:"manufacturer"`
+	Importer         string `json:"importer,omitempty"`
+	Model            string `json:"model"`
+	Caliber          string `json:"caliber"`
+	FirearmType      string `json:"firearm_type"`
+	AcquisitionDate  string `json:"acquisition_date"`
+	PossessionStatus string `json:"possession_status,omitempty"`
+	LocationPath     string `json:"location_path,omitempty"`
+	Custodian        string `json:"custodian,omitempty"`
+}
+
+type reportOptions struct {
+	IncludeLocation bool `json:"include_location,omitempty"`
+}
+
 func (service *Service) RequestBoundBookReport(ctx context.Context, bookID, format string) (ReportRun, error) {
-	return service.requestReport(ctx, "bound_book", bookID, format)
+	return service.requestReport(ctx, "bound_book", bookID, format, reportOptions{})
 }
 
 func (service *Service) RequestBarcodeLabels(ctx context.Context, bookID string) (ReportRun, error) {
-	return service.requestReport(ctx, "barcode_labels", bookID, "pdf")
+	return service.requestReport(ctx, "barcode_labels", bookID, "pdf", reportOptions{})
 }
 
-func (service *Service) requestReport(ctx context.Context, reportKind, bookID, format string) (ReportRun, error) {
+func (service *Service) RequestCollectionInventoryReport(ctx context.Context, bookID, format string, includeLocation bool) (ReportRun, error) {
+	return service.requestReport(ctx, "collection_inventory", bookID, format, reportOptions{IncludeLocation: includeLocation})
+}
+
+func (service *Service) requestReport(ctx context.Context, reportKind, bookID, format string, options reportOptions) (ReportRun, error) {
 	if !service.canManageReports() {
 		return ReportRun{}, ErrForbidden
 	}
@@ -92,10 +126,11 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 		return ReportRun{}, err
 	}
 	format = strings.ToLower(strings.TrimSpace(format))
-	if reportKind != "bound_book" && reportKind != "barcode_labels" {
+	if reportKind != "bound_book" && reportKind != "barcode_labels" && reportKind != "collection_inventory" {
 		return ReportRun{}, errors.New("report kind is invalid")
 	}
-	if reportKind == "barcode_labels" && format != "pdf" || reportKind == "bound_book" && !validReportFormat(format) {
+	if reportKind == "barcode_labels" && format != "pdf" || reportKind == "bound_book" && !validReportFormat(format) ||
+		reportKind == "collection_inventory" && format != "csv" && format != "json" && format != "pdf" {
 		return ReportRun{}, errors.New("report format is invalid")
 	}
 	reportID, err := newUUID()
@@ -115,11 +150,19 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 		return ReportRun{}, fmt.Errorf("load report bound book: %w", err)
 	}
 	requestedAt := service.now().UTC().Format(time.RFC3339Nano)
+	optionsJSON, err := json.Marshal(options)
+	if err != nil {
+		return ReportRun{}, fmt.Errorf("encode report options: %w", err)
+	}
+	formatVersion := BoundBookFormatVersion
+	if reportKind == "collection_inventory" {
+		formatVersion = CollectionInventoryFormatVersion
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO report_runs (
-			id, report_kind, format, format_version, book_id, requested_by_user_id, requested_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, reportID, reportKind, format, BoundBookFormatVersion, bookID, service.actorID, requestedAt); err != nil {
+			id, report_kind, format, format_version, book_id, options_json, requested_by_user_id, requested_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, reportID, reportKind, format, formatVersion, bookID, string(optionsJSON), service.actorID, requestedAt); err != nil {
 		return ReportRun{}, fmt.Errorf("queue bound book report: %w", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"report_id": reportID})
@@ -129,15 +172,15 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 		return ReportRun{}, fmt.Errorf("queue report job: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "report.requested", "report", reportID, map[string]any{
-		"book_id": bookID, "kind": reportKind, "format": format, "format_version": BoundBookFormatVersion,
+		"book_id": bookID, "kind": reportKind, "format": format, "format_version": formatVersion, "options": options,
 	}); err != nil {
 		return ReportRun{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return ReportRun{}, fmt.Errorf("commit report request: %w", err)
 	}
-	return ReportRun{ID: reportID, ReportKind: reportKind, Format: format, FormatVersion: BoundBookFormatVersion,
-		BookID: bookID, BookName: bookName, Status: "pending", RequestedAt: requestedAt}, nil
+	return ReportRun{ID: reportID, ReportKind: reportKind, Format: format, FormatVersion: formatVersion,
+		BookID: bookID, BookName: bookName, Status: "pending", RequestedAt: requestedAt, OptionsJSON: string(optionsJSON)}, nil
 }
 
 func (service *Service) ProcessReport(ctx context.Context, reportID string) (ReportArtifact, error) {
@@ -152,18 +195,31 @@ func (service *Service) ProcessReport(ctx context.Context, reportID string) (Rep
 	if err != nil {
 		return ReportArtifact{}, err
 	}
-	export, err := service.loadBoundBookExport(ctx, run.BookID)
-	if err != nil {
-		service.failReport(ctx, run.ID, err)
-		return ReportArtifact{}, err
-	}
 	var content []byte
 	var contentType, extension string
-	if run.ReportKind == "barcode_labels" {
-		content, err = encodeBarcodeLabelsPDF(export)
-		contentType, extension = "application/pdf", "pdf"
+	rowCount := 0
+	if run.ReportKind == "collection_inventory" {
+		var options reportOptions
+		if err = json.Unmarshal([]byte(run.OptionsJSON), &options); err == nil {
+			var export CollectionInventoryExport
+			export, err = service.loadCollectionInventoryExport(ctx, run.BookID, options.IncludeLocation)
+			if err == nil {
+				content, contentType, extension, err = encodeCollectionInventory(run.Format, export)
+				rowCount = len(export.Records)
+			}
+		}
 	} else {
-		content, contentType, extension, err = encodeBoundBook(run.Format, export)
+		var export BoundBookExport
+		export, err = service.loadBoundBookExport(ctx, run.BookID)
+		if err == nil {
+			if run.ReportKind == "barcode_labels" {
+				content, err = encodeBarcodeLabelsPDF(export)
+				contentType, extension = "application/pdf", "pdf"
+			} else {
+				content, contentType, extension, err = encodeBoundBook(run.Format, export)
+			}
+			rowCount = len(export.Records)
+		}
 	}
 	if err != nil {
 		service.failReport(ctx, run.ID, err)
@@ -181,7 +237,7 @@ func (service *Service) ProcessReport(ctx context.Context, reportID string) (Rep
 		UPDATE report_runs
 		SET status = 'completed', completed_at = ?, row_count = ?, content_type = ?, filename = ?, content = ?, content_sha256 = ?
 		WHERE id = ? AND status = 'running'
-	`, completedAt, len(export.Records), contentType, filename, content, digest[:], run.ID)
+	`, completedAt, rowCount, contentType, filename, content, digest[:], run.ID)
 	if err != nil {
 		return ReportArtifact{}, fmt.Errorf("complete report: %w", err)
 	}
@@ -194,14 +250,14 @@ func (service *Service) ProcessReport(ctx context.Context, reportID string) (Rep
 		return ReportArtifact{}, fmt.Errorf("complete report job: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "report.completed", "report", run.ID, map[string]any{
-		"row_count": len(export.Records), "sha256": fmt.Sprintf("%x", digest),
+		"row_count": rowCount, "sha256": fmt.Sprintf("%x", digest),
 	}); err != nil {
 		return ReportArtifact{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return ReportArtifact{}, fmt.Errorf("commit report completion: %w", err)
 	}
-	run.Status, run.CompletedAt, run.RowCount, run.Filename = "completed", completedAt, len(export.Records), filename
+	run.Status, run.CompletedAt, run.RowCount, run.Filename = "completed", completedAt, rowCount, filename
 	return ReportArtifact{ReportRun: run, ContentType: contentType, Content: content, SHA256: digest[:]}, nil
 }
 
@@ -276,8 +332,8 @@ func (service *Service) claimReport(ctx context.Context, reportID string) (Repor
 	err = tx.QueryRowContext(ctx, `
 		UPDATE report_runs SET status = 'running', started_at = ?
 		WHERE id = ? AND status = 'pending'
-		RETURNING id, report_kind, format, format_version, book_id, status, requested_at
-	`, startedAt, reportID).Scan(&run.ID, &run.ReportKind, &run.Format, &run.FormatVersion, &run.BookID, &run.Status, &run.RequestedAt)
+		RETURNING id, report_kind, format, format_version, book_id, options_json, status, requested_at
+	`, startedAt, reportID).Scan(&run.ID, &run.ReportKind, &run.Format, &run.FormatVersion, &run.BookID, &run.OptionsJSON, &run.Status, &run.RequestedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReportRun{}, ErrReportNotFound
 	}
@@ -351,6 +407,120 @@ func (service *Service) loadBoundBookExport(ctx context.Context, bookID string) 
 		return BoundBookExport{}, fmt.Errorf("iterate bound book export: %w", err)
 	}
 	return export, nil
+}
+
+func (service *Service) loadCollectionInventoryExport(ctx context.Context, bookID string, includeLocation bool) (CollectionInventoryExport, error) {
+	export := CollectionInventoryExport{
+		FormatVersion: CollectionInventoryFormatVersion, BookID: bookID,
+		IncludesLocation: includeLocation, Records: make([]CollectionInventoryRow, 0),
+	}
+	if err := service.store.DB().QueryRowContext(ctx, `SELECT display_name FROM bound_books WHERE id = ?`, bookID).Scan(&export.BookName); err != nil {
+		return CollectionInventoryExport{}, fmt.Errorf("load collection inventory heading: %w", err)
+	}
+	rows, err := service.store.DB().QueryContext(ctx, `
+		WITH RECURSIVE location_paths(id, path) AS (
+			SELECT id, name FROM storage_locations WHERE parent_id IS NULL
+			UNION ALL
+			SELECT child.id, parent.path || ' / ' || child.name
+			FROM storage_locations child JOIN location_paths parent ON parent.id = child.parent_id
+		)
+		SELECT records.id, records.record_number, records.status,
+		       versions.serial_number, versions.manufacturer, COALESCE(versions.importer, ''),
+		       versions.model, versions.caliber, versions.firearm_type, versions.acquisition_date,
+		       CASE WHEN ? THEN possession.status ELSE '' END,
+		       CASE WHEN ? THEN COALESCE(paths.path, '') ELSE '' END,
+		       CASE WHEN ? THEN COALESCE(custodian.display_name, '') ELSE '' END
+		FROM firearm_records records
+		JOIN firearm_record_versions versions
+		  ON versions.firearm_id = records.id AND versions.version = records.current_version
+		LEFT JOIN firearm_possession_states possession ON possession.firearm_id = records.id
+		LEFT JOIN location_paths paths ON paths.id = possession.current_location_id
+		LEFT JOIN contacts custodian ON custodian.id = possession.current_custodian_contact_id
+		WHERE records.book_id = ? ORDER BY records.record_number, records.id
+	`, includeLocation, includeLocation, includeLocation, bookID)
+	if err != nil {
+		return CollectionInventoryExport{}, fmt.Errorf("query collection inventory export: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row CollectionInventoryRow
+		if err := rows.Scan(&row.RecordID, &row.RecordNumber, &row.LegalStatus, &row.SerialNumber,
+			&row.Manufacturer, &row.Importer, &row.Model, &row.Caliber, &row.FirearmType,
+			&row.AcquisitionDate, &row.PossessionStatus, &row.LocationPath, &row.Custodian); err != nil {
+			return CollectionInventoryExport{}, fmt.Errorf("scan collection inventory export: %w", err)
+		}
+		export.Records = append(export.Records, row)
+	}
+	if err := rows.Err(); err != nil {
+		return CollectionInventoryExport{}, fmt.Errorf("iterate collection inventory export: %w", err)
+	}
+	return export, nil
+}
+
+func encodeCollectionInventory(format string, export CollectionInventoryExport) ([]byte, string, string, error) {
+	switch format {
+	case "csv":
+		var buffer bytes.Buffer
+		writer := csv.NewWriter(&buffer)
+		headers := []string{"format_version", "book_id", "record_id", "record_number", "legal_status", "serial_number", "manufacturer", "importer", "model", "caliber", "firearm_type", "acquisition_date"}
+		if export.IncludesLocation {
+			headers = append(headers, "possession_status", "location_path", "custodian")
+		}
+		_ = writer.Write(headers)
+		for _, row := range export.Records {
+			values := []string{export.FormatVersion, export.BookID, row.RecordID, strconv.FormatInt(row.RecordNumber, 10), row.LegalStatus,
+				row.SerialNumber, row.Manufacturer, row.Importer, row.Model, row.Caliber, row.FirearmType, row.AcquisitionDate}
+			if export.IncludesLocation {
+				values = append(values, row.PossessionStatus, row.LocationPath, row.Custodian)
+			}
+			_ = writer.Write(values)
+		}
+		writer.Flush()
+		return buffer.Bytes(), "text/csv; charset=utf-8", "csv", writer.Error()
+	case "json":
+		content, err := json.MarshalIndent(export, "", "  ")
+		return append(content, '\n'), "application/json", "json", err
+	case "pdf":
+		content, err := encodeCollectionInventoryPDF(export)
+		return content, "application/pdf", "pdf", err
+	default:
+		return nil, "", "", errors.New("report format is invalid")
+	}
+}
+
+func encodeCollectionInventoryPDF(export CollectionInventoryExport) ([]byte, error) {
+	pdf := gofpdf.New("L", "mm", "Letter", "")
+	pdf.SetCompression(false)
+	pdf.SetCreationDate(time.Unix(0, 0).UTC())
+	pdf.SetTitle("Collection Inventory - "+export.BookName, false)
+	pdf.AddPage()
+	pdf.SetFont("Helvetica", "B", 18)
+	pdf.CellFormat(0, 10, "JOELOG COLLECTION INVENTORY", "", 1, "L", false, 0, "")
+	pdf.SetFont("Helvetica", "", 10)
+	pdf.CellFormat(0, 6, export.BookName, "", 1, "L", false, 0, "")
+	pdf.Ln(3)
+	for _, row := range export.Records {
+		pdf.SetFont("Helvetica", "B", 9)
+		pdf.CellFormat(0, 5, fmt.Sprintf("#%d  %s  %s %s", row.RecordNumber, row.SerialNumber, row.Manufacturer, row.Model), "", 1, "L", false, 0, "")
+		pdf.SetFont("Helvetica", "", 8)
+		detail := row.FirearmType + " | " + row.Caliber + " | acquired " + row.AcquisitionDate
+		if export.IncludesLocation {
+			detail += " | " + row.PossessionStatus
+			if row.LocationPath != "" {
+				detail += " | " + row.LocationPath
+			}
+			if row.Custodian != "" {
+				detail += " | " + row.Custodian
+			}
+		}
+		pdf.CellFormat(0, 5, detail, "", 1, "L", false, 0, "")
+		pdf.Ln(1)
+	}
+	var buffer bytes.Buffer
+	if err := pdf.Output(&buffer); err != nil {
+		return nil, fmt.Errorf("render collection inventory PDF: %w", err)
+	}
+	return buffer.Bytes(), nil
 }
 
 func encodeBoundBook(format string, export BoundBookExport) ([]byte, string, string, error) {

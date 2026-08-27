@@ -74,6 +74,41 @@ func TestCreateAndListLicenseWithBoundBookAndAuditChain(t *testing.T) {
 	}
 }
 
+func TestBootstrapPersonalCollectionCreatesReadyBook(t *testing.T) {
+	manager := inventoryTestManager(t)
+	store := provisionInventoryTenant(t, manager, firstOrganizationID, "bootstrap")
+	defer store.Close()
+	service, err := NewService(store, ownerID, organizations.RoleOwner)
+	if err != nil {
+		t.Fatalf("create inventory service: %v", err)
+	}
+
+	license, book, err := service.BootstrapPersonalCollection(context.Background())
+	if err != nil {
+		t.Fatalf("bootstrap personal collection: %v", err)
+	}
+	if license.DisplayName != "Personal Collection" || license.LicenseType != LicensePersonal || license.LicenseNumber != "" {
+		t.Fatalf("expected personal license profile, got %#v", license)
+	}
+	if book.DisplayName != "Personal Firearms" || book.Category != BookMixed || book.Status != "active" || book.NextRecordNumber != 1 {
+		t.Fatalf("expected ready mixed book, got %#v", book)
+	}
+	licenses, err := service.ListLicenses(context.Background())
+	if err != nil {
+		t.Fatalf("list bootstrapped inventory: %v", err)
+	}
+	if len(licenses) != 1 || len(licenses[0].Books) != 1 || licenses[0].Books[0].ID != book.ID {
+		t.Fatalf("expected one bootstrapped profile and book, got %#v", licenses)
+	}
+	var events, linkedEvents int
+	if err := store.DB().QueryRow(`SELECT COUNT(*), COUNT(previous_hash) FROM audit_events`).Scan(&events, &linkedEvents); err != nil {
+		t.Fatalf("count bootstrap audit events: %v", err)
+	}
+	if events != 2 || linkedEvents != 1 {
+		t.Fatalf("expected two chained bootstrap events, events=%d linked=%d", events, linkedEvents)
+	}
+}
+
 func TestInventoryWritesRequireRoleAndValidTenantRecords(t *testing.T) {
 	manager := inventoryTestManager(t)
 	store := provisionInventoryTenant(t, manager, firstOrganizationID, "first")

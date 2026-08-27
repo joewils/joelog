@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,6 +21,7 @@ var (
 
 type AcquisitionInput struct {
 	BookID               string
+	InitialLocationID    string
 	SerialNumber         string
 	Manufacturer         string
 	Importer             string
@@ -75,6 +77,12 @@ type Record struct {
 	DispositionContactID   string
 	DispositionContactName string
 	SalePriceCents         *int64
+	PossessionStatus       PossessionStatus
+	CurrentLocationID      string
+	CurrentLocationName    string
+	CurrentCustodianID     string
+	CurrentCustodianName   string
+	PossessionVersion      int64
 	CreatedAt              string
 }
 
@@ -111,6 +119,11 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 	} else if !exists {
 		return Record{}, ErrContactNotFound
 	}
+	if normalized.InitialLocationID != "" {
+		if _, err := loadLocation(ctx, tx, normalized.InitialLocationID, true); err != nil {
+			return Record{}, err
+		}
+	}
 	var recordNumber int64
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE book_sequences SET next_record_number = next_record_number + 1
@@ -133,8 +146,13 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 	if err := service.upsertManagedValues(ctx, tx, normalized); err != nil {
 		return Record{}, err
 	}
+	possessionEvent, err := service.initializePossession(ctx, tx, recordID.String(), normalized.InitialLocationID)
+	if err != nil {
+		return Record{}, err
+	}
 	if err := service.appendAudit(ctx, tx, "firearm.acquired", "firearm", recordID.String(), map[string]any{
 		"book_id": normalized.BookID, "record_number": recordNumber, "serial_number": normalized.SerialNumber,
+		"possession_event_id": possessionEvent.ID, "possession_event_sha256": hex.EncodeToString(possessionEvent.ContentSHA256),
 	}); err != nil {
 		return Record{}, err
 	}
@@ -172,6 +190,10 @@ func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Re
 	} else if !exists {
 		return Record{}, ErrContactNotFound
 	}
+	possession, err := loadPossessionState(ctx, tx, recordID)
+	if err != nil {
+		return Record{}, err
+	}
 	nextVersion := current.Version + 1
 	if err := insertRecordVersion(ctx, tx, recordVersionInput{
 		RecordID: recordID, Version: nextVersion, ChangeKind: "disposition", SupersedesVersion: current.Version,
@@ -190,8 +212,13 @@ func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Re
 	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
 		return Record{}, ErrAlreadyDisposed
 	}
+	possessionEvent, err := service.linkDispositionPossession(ctx, tx, possession, contactID)
+	if err != nil {
+		return Record{}, err
+	}
 	if err := service.appendAudit(ctx, tx, "firearm.disposed", "firearm", recordID, map[string]any{
 		"contact_id": contactID, "disposition_date": dispositionDate, "version": nextVersion,
+		"possession_event_id": possessionEvent.ID, "possession_event_sha256": hex.EncodeToString(possessionEvent.ContentSHA256),
 	}); err != nil {
 		return Record{}, err
 	}
@@ -272,7 +299,12 @@ func (service *Service) RecordByID(ctx context.Context, recordID string) (Record
 	if err != nil {
 		return Record{}, err
 	}
-	return loadCurrentRecord(ctx, service.store.DB(), recordID)
+	record, err := loadCurrentRecord(ctx, service.store.DB(), recordID)
+	if err != nil {
+		return Record{}, err
+	}
+	service.redactPossessionRecord(&record)
+	return record, nil
 }
 
 func (service *Service) RecordHistory(ctx context.Context, recordID string) ([]RecordVersion, error) {
@@ -302,7 +334,22 @@ func (service *Service) RecordHistory(ctx context.Context, recordID string) ([]R
 	if len(history) == 0 {
 		return nil, ErrRecordNotFound
 	}
+	for index := range history {
+		service.redactPossessionRecord(&history[index].Record)
+	}
 	return history, nil
+}
+
+func (service *Service) redactPossessionRecord(record *Record) {
+	if service.role.CanViewLocations() {
+		return
+	}
+	record.PossessionStatus = ""
+	record.CurrentLocationID = ""
+	record.CurrentLocationName = ""
+	record.CurrentCustodianID = ""
+	record.CurrentCustodianName = ""
+	record.PossessionVersion = 0
 }
 
 type recordQueryer interface {
@@ -337,7 +384,9 @@ func scanRecord(scanner recordScanner, record *Record, supersedesVersion *int64,
 		&record.Caliber, &record.FirearmType, &record.AcquisitionDate,
 		&record.AcquisitionContactID, &record.AcquisitionContactName, &record.PurchasePriceCents,
 		&record.DispositionDate, &record.DispositionContactID, &record.DispositionContactName,
-		&record.SalePriceCents, createdByUserID, &record.CreatedAt,
+		&record.SalePriceCents, &record.PossessionStatus, &record.CurrentLocationID,
+		&record.CurrentLocationName, &record.CurrentCustodianID, &record.CurrentCustodianName,
+		&record.PossessionVersion, createdByUserID, &record.CreatedAt,
 	)
 }
 
@@ -350,12 +399,18 @@ const recordSelect = `
 	       versions.acquisition_contact_id, acquisition_contacts.display_name,
 	       versions.purchase_price_cents, COALESCE(versions.disposition_date, ''),
 	       COALESCE(versions.disposition_contact_id, ''), COALESCE(disposition_contacts.display_name, ''),
-	       versions.sale_price_cents, versions.created_by_user_id, versions.created_at
+	       versions.sale_price_cents, possession.status, COALESCE(possession.current_location_id, ''),
+	       COALESCE(current_location.name, ''), COALESCE(possession.current_custodian_contact_id, ''),
+	       COALESCE(current_custodian.display_name, ''), possession.version,
+	       versions.created_by_user_id, versions.created_at
 	FROM firearm_records records
 	JOIN bound_books books ON books.id = records.book_id
 	JOIN firearm_record_versions versions ON versions.firearm_id = records.id
 	JOIN contacts acquisition_contacts ON acquisition_contacts.id = versions.acquisition_contact_id
 	LEFT JOIN contacts disposition_contacts ON disposition_contacts.id = versions.disposition_contact_id
+	JOIN firearm_possession_states possession ON possession.firearm_id = records.id
+	LEFT JOIN storage_locations current_location ON current_location.id = possession.current_location_id
+	LEFT JOIN contacts current_custodian ON current_custodian.id = possession.current_custodian_contact_id
 `
 
 type recordVersionInput struct {
@@ -424,6 +479,13 @@ func normalizeAcquisitionInput(input AcquisitionInput) (AcquisitionInput, error)
 	}
 	input.BookID = bookID
 	input.AcquisitionContactID = contactID
+	if input.InitialLocationID != "" {
+		locationID, err := canonicalUUID(input.InitialLocationID, "initial storage location ID")
+		if err != nil {
+			return AcquisitionInput{}, err
+		}
+		input.InitialLocationID = locationID
+	}
 	return normalizeAcquisitionSnapshot(input)
 }
 

@@ -18,6 +18,22 @@ func (role Role) CanWriteInventory() bool {
 	return role == RoleOwner || role == RoleAdmin || role == RoleCollaborator
 }
 
+func (role Role) CanViewLocations() bool {
+	return role == RoleOwner || role == RoleAdmin || role == RoleCollaborator
+}
+
+func (role Role) CanManageLocations() bool {
+	return role == RoleOwner || role == RoleAdmin
+}
+
+func (role Role) CanMoveInventory() bool {
+	return role.CanWriteInventory()
+}
+
+func (role Role) CanReportPossessionIncident() bool {
+	return role == RoleOwner || role == RoleAdmin
+}
+
 func (role Role) CanRemove(target Role) bool {
 	if target == RoleOwner {
 		return false

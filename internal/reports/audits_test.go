@@ -11,6 +11,18 @@ import (
 
 func TestPhysicalInventoryAuditSnapshotsTracksAndLocksResults(t *testing.T) {
 	fixture := newReportsFixture(t, 2)
+	inventoryService, _ := inventory.NewService(fixture.store, reportsOwnerID, organizations.RoleOwner)
+	location, err := inventoryService.CreateLocation(context.Background(), inventory.LocationInput{
+		Name: "Main Vault", Kind: inventory.LocationPremises,
+	})
+	if err != nil {
+		t.Fatalf("create audit location: %v", err)
+	}
+	if _, err := inventoryService.ChangePossession(context.Background(), inventory.ChangePossessionInput{
+		RecordID: fixture.records[0].ID, ExpectedVersion: 1, Status: inventory.PossessionStored, LocationID: location.ID,
+	}); err != nil {
+		t.Fatalf("locate audit firearm: %v", err)
+	}
 	audit, err := fixture.service.CreateInventoryAudit(context.Background(), "August count", fixture.book.ID)
 	if err != nil {
 		t.Fatalf("create inventory audit: %v", err)
@@ -18,8 +30,10 @@ func TestPhysicalInventoryAuditSnapshotsTracksAndLocksResults(t *testing.T) {
 	if audit.TotalCount != 2 || audit.PendingCount != 2 || audit.Status != "open" {
 		t.Fatalf("unexpected initial audit: %#v", audit)
 	}
+	if audit.Items[0].ExpectedPossessionStatus != "stored" || audit.Items[0].ExpectedLocationPath != "Main Vault" || audit.Items[1].ExpectedPossessionStatus != "unknown" {
+		t.Fatalf("expected possession snapshot in physical audit, got %#v", audit.Items)
+	}
 
-	inventoryService, _ := inventory.NewService(fixture.store, reportsOwnerID, organizations.RoleOwner)
 	if _, err := inventoryService.Acquire(context.Background(), inventory.AcquisitionInput{
 		BookID: fixture.book.ID, SerialNumber: "AFTER-SNAPSHOT", Manufacturer: "Colt", Model: "Python",
 		Caliber: ".357", FirearmType: "Revolver", AcquisitionDate: "2026-08-27",

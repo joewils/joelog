@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -47,6 +48,10 @@ func TestInventorySearchPaginationManagedValuesAndDashboardStats(t *testing.T) {
 	if onHand.TotalItems != 2 || len(onHand.Records) != 2 {
 		t.Fatalf("expected two default on-hand records, got %#v", onHand)
 	}
+	unknown, err := service.SearchRecords(context.Background(), InventoryQuery{PossessionStatus: "unknown"})
+	if err != nil || unknown.TotalItems != 2 {
+		t.Fatalf("expected two on-hand records with unknown location, page=%#v error=%v", unknown, err)
+	}
 	all, err := service.SearchRecords(context.Background(), InventoryQuery{Status: "all", PageSize: 2, Page: 1})
 	if err != nil {
 		t.Fatalf("search paginated inventory: %v", err)
@@ -72,8 +77,48 @@ func TestInventorySearchPaginationManagedValuesAndDashboardStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load dashboard stats: %v", err)
 	}
-	if stats.OnHand != 2 || stats.ReceivedToday != 2 || stats.ReceivedWeek != 2 || stats.DisposedToday != 1 || stats.DisposedWeek != 1 || stats.NeedsReview != 2 {
+	if stats.OnHand != 2 || stats.ReceivedToday != 2 || stats.ReceivedWeek != 2 || stats.DisposedToday != 1 || stats.DisposedWeek != 1 || stats.NeedsReview != 2 || stats.UnknownLocation != 2 || stats.AwayFromStorage != 0 || stats.Missing != 0 {
 		t.Fatalf("unexpected dashboard stats: %#v", stats)
+	}
+}
+
+func TestInventoryQueriesDoNotLeakCustodyDataToGuests(t *testing.T) {
+	manager := inventoryTestManager(t)
+	store := provisionInventoryTenant(t, manager, firstOrganizationID, "query-privacy")
+	defer store.Close()
+	owner, _ := NewService(store, ownerID, organizations.RoleOwner)
+	book, contact := createRecordFixtures(t, owner)
+	location, err := owner.CreateLocation(context.Background(), LocationInput{
+		Name: "Secret Vault", Kind: LocationPremises,
+		AddressLine1: "1 Private Road", City: "Austin", StateCode: "TX", PostalCode: "78701", CountryCode: "US",
+	})
+	if err != nil {
+		t.Fatalf("create private location: %v", err)
+	}
+	record := acquireQueryRecord(t, owner, book.ID, contact.ID, "PRIVATE-001", "Ruger", "10/22", "2026-08-27")
+	if _, err := owner.ChangePossession(context.Background(), ChangePossessionInput{
+		RecordID: record.ID, ExpectedVersion: 1, Status: PossessionStored, LocationID: location.ID,
+	}); err != nil {
+		t.Fatalf("store private record: %v", err)
+	}
+
+	guest, _ := NewService(store, ownerID, organizations.RoleGuest)
+	if _, err := guest.SearchRecords(context.Background(), InventoryQuery{PossessionStatus: string(PossessionStored)}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected possession filter denial, got %v", err)
+	}
+	if _, err := guest.SearchRecords(context.Background(), InventoryQuery{LocationID: location.ID}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected location filter denial, got %v", err)
+	}
+	search, err := guest.SearchRecords(context.Background(), InventoryQuery{Search: "Secret Vault"})
+	if err != nil || search.TotalItems != 0 {
+		t.Fatalf("guest location-name search leaked custody data: page=%#v error=%v", search, err)
+	}
+	stats, err := guest.DashboardStats(context.Background())
+	if err != nil {
+		t.Fatalf("load guest dashboard stats: %v", err)
+	}
+	if stats.OnHand != 1 || stats.UnknownLocation != 0 || stats.AwayFromStorage != 0 || stats.Missing != 0 {
+		t.Fatalf("guest dashboard disclosed custody metrics: %#v", stats)
 	}
 }
 
