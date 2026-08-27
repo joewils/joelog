@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/malware"
 )
 
 //go:embed templates/*.html static
@@ -47,6 +49,8 @@ type Dependencies struct {
 	Organizations   *organizations.Service
 	Collaboration   *organizations.CollaborationService
 	Tenants         TenantStoreProvider
+	DocumentObjects documents.ObjectStore
+	MalwareScanner  malware.Scanner
 	Mailer          MessageSender
 	PublicBaseURL   string
 	ExposeDevTokens bool
@@ -91,6 +95,9 @@ func NewServer(dependencies Dependencies) http.Handler {
 		mux.Handle("GET /app/dashboard/stats", authHandlers.requireUser(authHandlers.requireTenant(http.HandlerFunc(authHandlers.dashboardStats))))
 		authHandlers.registerInventory(mux)
 		authHandlers.registerReports(mux)
+		if dependencies.DocumentObjects != nil && dependencies.MalwareScanner != nil {
+			authHandlers.registerDocuments(mux)
+		}
 	} else {
 		mux.Handle("GET /app", dashboardHandler)
 		mux.Handle("GET /app/dashboard/stats", statsHandler)

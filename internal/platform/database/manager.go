@@ -35,9 +35,11 @@ type Options struct {
 
 type Manager struct {
 	control     *sql.DB
+	dataDir     string
 	tenantDir   string
 	busyTimeout time.Duration
 	tenantSlots chan struct{}
+	backupMu    sync.Mutex
 }
 
 type TenantStore struct {
@@ -86,6 +88,7 @@ func Open(ctx context.Context, options Options) (*Manager, error) {
 
 	return &Manager{
 		control:     control,
+		dataDir:     dataDir,
 		tenantDir:   tenantDir,
 		busyTimeout: options.BusyTimeout,
 		tenantSlots: make(chan struct{}, options.MaxTenantHandles),

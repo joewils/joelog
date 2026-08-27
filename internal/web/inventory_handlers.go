@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 )
@@ -52,6 +53,7 @@ type recordPageData struct {
 	CanWrite         bool
 	Record           inventory.Record
 	History          []inventory.RecordVersion
+	Documents        []documents.Document
 	Contacts         []inventory.Contact
 	PurchasePrice    string
 	Error            string
@@ -304,6 +306,19 @@ func (handlers *authHandlers) renderRecord(response http.ResponseWriter, request
 		http.Error(response, "load firearm history", http.StatusInternalServerError)
 		return
 	}
+	var recordDocuments []documents.Document
+	if handlers.documentObjects != nil && handlers.malwareScanner != nil {
+		documentService, serviceErr := requestDocumentService(handlers, request)
+		if serviceErr != nil {
+			http.Error(response, "create document service", http.StatusInternalServerError)
+			return
+		}
+		recordDocuments, err = documentService.ListForFirearm(request.Context(), record.ID)
+		if err != nil {
+			http.Error(response, "load firearm documents", documentErrorStatus(err))
+			return
+		}
+	}
 	contacts, err := service.ListContacts(request.Context())
 	if err != nil {
 		http.Error(response, "load contacts", http.StatusInternalServerError)
@@ -318,7 +333,7 @@ func (handlers *authHandlers) renderRecord(response http.ResponseWriter, request
 	handlers.render(response, status, "record", recordPageData{
 		OrganizationName: organization.DisplayName, CSRFToken: token,
 		CanWrite: organizations.Role(organization.Role).CanWriteInventory(), Record: record,
-		History: history, Contacts: contacts, PurchasePrice: formatMoneyInput(record.PurchasePriceCents), Error: message,
+		History: history, Documents: recordDocuments, Contacts: contacts, PurchasePrice: formatMoneyInput(record.PurchasePriceCents), Error: message,
 	})
 }
 

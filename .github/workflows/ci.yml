@@ -31,6 +31,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=high
+
       - name: Build frontend assets
         run: npm run build
 
@@ -43,5 +46,20 @@ jobs:
       - name: Test Go packages
         run: go test ./...
 
+      - name: Race test Go packages
+        run: go test -race ./...
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+
+      - name: Scan Go dependencies
+        run: govulncheck ./...
+
       - name: Build server
         run: make build
+
+      - name: Install accessibility browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Check accessibility baseline
+        run: npm run test:a11y

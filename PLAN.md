@@ -53,7 +53,7 @@ Source reviewed on August 27, 2026: [Logbooks for Guns features](https://www.log
 
 | Area | Choice | Reason |
 | --- | --- | --- |
-| Backend | Go 1.22+, `net/http` | Small dependency surface, strong concurrency, and Go 1.22 route patterns. |
+| Backend | Go 1.25.13+, `net/http` | Supported patched toolchain, small dependency surface, strong concurrency, and modern route patterns. |
 | Views | `html/template` | Server-rendered, escaped HTML with no SPA runtime. |
 | Interactivity | HTMX 2.x | Partial HTML updates for filters, forms, tables, dialogs, and pagination. |
 | Styling | Tailwind CSS 4.x | Build-time class extraction and a small production stylesheet. |
@@ -227,7 +227,7 @@ Status as of August 27, 2026:
 | M1 | Identity and organizations | Complete | Verified-email gating, Argon2id password reset, encrypted TOTP with recovery/replay protection, host-bound sessions, role-based collaboration, organization switching, bound tenant-store middleware, and route/repository isolation tests pass. | Maintain identity and tenant isolation while later milestones expand the application. |
 | M2 | Bound-book MVP | Blocked | The complete software scope passes: license profiles, categorized books, atomic sequences, contacts and FFL warnings, acquisition/clone/disposition, immutable corrections, managed values, current inventory search/filter/pagination, real dashboard counts, role checks, chained audits, browser workflows, and cross-tenant tests. | Obtain firearms-compliance specialist review of the implemented domain rules and representative ATF workflows. |
 | M3 | Audits and reports | Complete | Snapshot-based physical audits, immutable completed results, queued versioned exports, PDF labels, time-boxed inspector grants, golden fixtures, database reconciliation, browser workflows, and cross-tenant tests pass. | Maintain export fixtures and format versions as reporting requirements evolve. |
-| M4 | Documents and operational hardening | Not started | Storage, scanning, backup, restore, security, and accessibility requirements are documented. | Select object storage and SQLite replication/backup services and document restore objectives. |
+| M4 | Documents and operational hardening | Blocked | Software scope is implemented: retained private attachments, ClamAV scanning, encrypted S3-compatible storage/backup replication, verified SQLite restore, audit verification, 10,000-record performance coverage, zero reachable `govulncheck` findings, and an automated WCAG regression baseline. | Complete an independent security review, penetration test, production restore drill, and WCAG 2.2 AA audit. |
 | M5 | Custom domains | Not started | CNAME verification, TLS, host routing, and session handoff are designed. | Select an edge provider and prototype the complete hostname activation lifecycle. |
 | M6 | Electronic Form 4473 | Not started | Functional, retention, legal-review, and security gates are documented. | Obtain compliance review before finalizing the versioned form schema. |
 | M7 | Billing and launch | Not started | Billing, entitlement, onboarding, and launch requirements are documented. | Select a billing provider and define plans only after the regulated-record MVP is validated. |
@@ -290,6 +290,12 @@ Inspector membership is distinct from tenant-local access grants. Owners and adm
 - Performance and accessibility testing against production-sized fixture data.
 
 Exit gate: security review, penetration test, restore test, and WCAG 2.2 AA audit complete.
+
+Software implementation completed August 27, 2026. Firearm records accept PDF, JPEG, and PNG attachments up to 10 MB. Uploads are MIME-sniffed, scanned before publication, hashed with SHA-256, stored privately, and represented by immutable clean-scan metadata with indefinite retention. Development uses a confined local object store; production requires TLS-protected S3-compatible storage with server-side encryption and a reachable private bucket. Authenticated downloads recheck tenant authorization and content integrity, and upload/download events extend the tenant audit chain.
+
+Hourly online backups use SQLite `VACUUM INTO` for the control database and every active tenant database, then record byte counts and SHA-256 hashes in a manifest. Verification checks every digest, SQLite integrity, tenant binding, and control-registry completeness. Production publishes encrypted database objects to a separate S3 bucket and uploads `manifest.json` last as the completion marker; failed replication prevents local pruning. Restore is non-destructive and refuses an existing destination. A packaged local drill created, verified, and restored a four-file control-and-tenant snapshot, then started an isolated instance that passed `/healthz` and produced a new backup. The default recovery objective is an RPO of one backup interval (one hour) and a four-hour RTO target, subject to validation in a production restore drill. CI runs dependency audits, Go vulnerability scanning, race-enabled tests, and real-browser axe checks; the 10,000-record inventory fixture exercises bounded search and pagination.
+
+The supported Go 1.25.13 and `golang.org/x/net` 0.55 baseline clears all reachable `govulncheck` findings. `make check`, `make build`, full race-enabled tests, the frontend dependency audit, and real-browser axe checks pass. M4 remains blocked because automated checks do not satisfy the independent security review, penetration test, production restore drill, or WCAG 2.2 AA audit exit gates.
 
 ### Milestone 5: Custom domains
 

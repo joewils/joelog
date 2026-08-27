@@ -16,6 +16,8 @@ import (
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/malware"
+	"github.com/joewils/joeffl/internal/platform/storage"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -549,6 +551,10 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 	if err != nil {
 		t.Fatalf("create auth service: %v", err)
 	}
+	objectStore, err := storage.NewLocalStore(filepath.Join(t.TempDir(), "objects"))
+	if err != nil {
+		t.Fatalf("create test object store: %v", err)
+	}
 	return NewServer(Dependencies{
 		HealthChecker:   manager,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -556,6 +562,8 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 		Organizations:   organizations.NewService(manager.Control(), manager),
 		Collaboration:   organizations.NewCollaborationService(manager.Control()),
 		Tenants:         manager,
+		DocumentObjects: objectStore,
+		MalwareScanner:  malware.DevelopmentScanner{},
 		PublicBaseURL:   "http://example.com",
 		ExposeDevTokens: true,
 		SecureCookies:   secureCookies,

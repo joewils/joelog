@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
+	"github.com/joewils/joeffl/internal/platform/malware"
 )
 
 const sessionCookieName = "joeffl_session"
@@ -26,6 +28,8 @@ type authHandlers struct {
 	organizations   *organizations.Service
 	collaboration   *organizations.CollaborationService
 	tenants         TenantStoreProvider
+	documentObjects documents.ObjectStore
+	malwareScanner  malware.Scanner
 	mailer          MessageSender
 	publicBaseURL   string
 	exposeDevTokens bool
@@ -57,6 +61,8 @@ func newAuthHandlers(templates *template.Template, dependencies Dependencies) *a
 		organizations:   dependencies.Organizations,
 		collaboration:   dependencies.Collaboration,
 		tenants:         dependencies.Tenants,
+		documentObjects: dependencies.DocumentObjects,
+		malwareScanner:  dependencies.MalwareScanner,
 		mailer:          dependencies.Mailer,
 		publicBaseURL:   dependencies.PublicBaseURL,
 		exposeDevTokens: dependencies.ExposeDevTokens,
