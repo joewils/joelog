@@ -1,0 +1,230 @@
+package organizations
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type TenantProvisioner interface {
+	ProvisionTenant(context.Context, string) error
+}
+
+type CreateInput struct {
+	OwnerUserID string
+	Slug        string
+	DisplayName string
+	TimeZone    string
+}
+
+type Organization struct {
+	ID          string
+	Slug        string
+	DisplayName string
+	TimeZone    string
+	Status      string
+	Role        string
+	CreatedAt   string
+	UpdatedAt   string
+}
+
+type Service struct {
+	db          *sql.DB
+	provisioner TenantProvisioner
+}
+
+func NewService(db *sql.DB, provisioner TenantProvisioner) *Service {
+	return &Service{db: db, provisioner: provisioner}
+}
+
+func (service *Service) Create(ctx context.Context, input CreateInput) (Organization, error) {
+	if err := validateUserID(input.OwnerUserID); err != nil {
+		return Organization{}, err
+	}
+	slug, err := normalizeSlug(input.Slug)
+	if err != nil {
+		return Organization{}, err
+	}
+	displayName := strings.TrimSpace(input.DisplayName)
+	if displayName == "" || len(displayName) > 120 {
+		return Organization{}, errors.New("organization name must be between 1 and 120 characters")
+	}
+	timeZone := strings.TrimSpace(input.TimeZone)
+	if timeZone == "" {
+		timeZone = "UTC"
+	}
+	if _, err := time.LoadLocation(timeZone); err != nil {
+		return Organization{}, errors.New("organization time zone is invalid")
+	}
+
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Organization{}, fmt.Errorf("generate organization ID: %w", err)
+	}
+	organization := Organization{
+		ID:          id.String(),
+		Slug:        slug,
+		DisplayName: displayName,
+		TimeZone:    timeZone,
+		Status:      "provisioning",
+		Role:        "owner",
+	}
+
+	tx, err := service.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Organization{}, fmt.Errorf("begin organization transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO organizations (id, slug, display_name, time_zone, status)
+		VALUES (?, ?, ?, ?, 'provisioning')
+		RETURNING created_at, updated_at
+	`, organization.ID, organization.Slug, organization.DisplayName, organization.TimeZone).Scan(
+		&organization.CreatedAt,
+		&organization.UpdatedAt,
+	)
+	if err != nil {
+		return Organization{}, fmt.Errorf("create organization: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO memberships (organization_id, user_id, role)
+		VALUES (?, ?, 'owner')
+	`, organization.ID, input.OwnerUserID); err != nil {
+		return Organization{}, fmt.Errorf("create owner membership: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Organization{}, fmt.Errorf("commit organization: %w", err)
+	}
+
+	if err := service.provisioner.ProvisionTenant(ctx, organization.ID); err != nil {
+		_ = service.setStatus(ctx, organization.ID, "failed")
+		organization.Status = "failed"
+		return organization, fmt.Errorf("provision organization tenant: %w", err)
+	}
+	if err := service.setStatus(ctx, organization.ID, "active"); err != nil {
+		return organization, err
+	}
+	organization.Status = "active"
+	return organization, nil
+}
+
+func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organization, error) {
+	if err := validateUserID(userID); err != nil {
+		return nil, err
+	}
+
+	rows, err := service.db.QueryContext(ctx, `
+		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role, o.created_at, o.updated_at
+		FROM organizations o
+		JOIN memberships m ON m.organization_id = o.id
+		WHERE m.user_id = ? AND o.status = 'active'
+		ORDER BY o.display_name COLLATE NOCASE, o.id
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user organizations: %w", err)
+	}
+	defer rows.Close()
+
+	var organizations []Organization
+	for rows.Next() {
+		var organization Organization
+		if err := rows.Scan(
+			&organization.ID,
+			&organization.Slug,
+			&organization.DisplayName,
+			&organization.TimeZone,
+			&organization.Status,
+			&organization.Role,
+			&organization.CreatedAt,
+			&organization.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan user organization: %w", err)
+		}
+		organizations = append(organizations, organization)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate user organizations: %w", err)
+	}
+	return organizations, nil
+}
+
+func (service *Service) ForUser(ctx context.Context, userID, organizationID string) (Organization, error) {
+	if err := validateUserID(userID); err != nil {
+		return Organization{}, err
+	}
+	if err := validateOrganizationID(organizationID); err != nil {
+		return Organization{}, ErrForbidden
+	}
+	var organization Organization
+	err := service.db.QueryRowContext(ctx, `
+		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role, o.created_at, o.updated_at
+		FROM organizations o
+		JOIN memberships m ON m.organization_id = o.id
+		WHERE o.id = ? AND m.user_id = ? AND o.status = 'active'
+	`, organizationID, userID).Scan(
+		&organization.ID,
+		&organization.Slug,
+		&organization.DisplayName,
+		&organization.TimeZone,
+		&organization.Status,
+		&organization.Role,
+		&organization.CreatedAt,
+		&organization.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Organization{}, ErrForbidden
+	}
+	if err != nil {
+		return Organization{}, fmt.Errorf("load user organization: %w", err)
+	}
+	return organization, nil
+}
+
+func (service *Service) setStatus(ctx context.Context, organizationID, status string) error {
+	result, err := service.db.ExecContext(ctx, `
+		UPDATE organizations
+		SET status = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ?
+	`, status, organizationID)
+	if err != nil {
+		return fmt.Errorf("set organization status: %w", err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read organization status update: %w", err)
+	}
+	if rowsAffected != 1 {
+		return errors.New("organization status update affected no rows")
+	}
+	return nil
+}
+
+func normalizeSlug(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if len(value) < 3 || len(value) > 63 {
+		return "", errors.New("organization slug must be between 3 and 63 characters")
+	}
+	if value[0] == '-' || value[len(value)-1] == '-' || strings.Contains(value, "--") {
+		return "", errors.New("organization slug must not start, end, or repeat hyphens")
+	}
+	for _, character := range value {
+		if (character < 'a' || character > 'z') && (character < '0' || character > '9') && character != '-' {
+			return "", errors.New("organization slug must contain only lowercase letters, numbers, and hyphens")
+		}
+	}
+	return value, nil
+}
+
+func validateUserID(value string) error {
+	parsed, err := uuid.Parse(value)
+	if err != nil || parsed.String() != value {
+		return errors.New("user ID must be a canonical UUID")
+	}
+	return nil
+}

@@ -225,7 +225,7 @@ Status as of August 27, 2026:
 | ID | Milestone | Status | Current evidence | Next checkpoint |
 | --- | --- | --- | --- | --- |
 | M0 | Foundation | Complete | Go/HTMX/Tailwind server, SQLite control and tenant stores, embedded migrations, required PRAGMAs, integrity health checks, request IDs, structured logs, CI, ADRs, isolation tests, and local commands pass. | Begin M1 identity, organization, and request-level tenant routing work. |
-| M1 | Identity and organizations | Not started | Requirements and tenant-isolation approach are documented. | Implement the control schema, authentication, organization creation, memberships, invitations, and isolation tests. |
+| M1 | Identity and organizations | Complete | Verified-email gating, Argon2id password reset, encrypted TOTP with recovery/replay protection, host-bound sessions, role-based collaboration, organization switching, bound tenant-store middleware, and route/repository isolation tests pass. | Begin the first M2 bound-book vertical slice after compliance-rule review. |
 | M2 | Bound-book MVP | Not started | Feature scope and core entities are documented. | Validate acquisition/disposition rules with compliance counsel, then implement the first bound-book vertical slice. |
 | M3 | Audits and reports | Not started | Audit, export, inventory-audit, and label requirements are documented. | Define versioned export formats and representative golden fixtures. |
 | M4 | Documents and operational hardening | Not started | Storage, scanning, backup, restore, security, and accessibility requirements are documented. | Select object storage and SQLite replication/backup services and document restore objectives. |
@@ -254,6 +254,8 @@ Completed August 27, 2026. Verified with `make setup`, `make check`, `make build
 - Tenant context middleware, scoped tenant-store routing, control-table organization predicates, and cross-tenant file isolation tests.
 
 Exit gate: no tested route or repository can access another organization's data.
+
+Completed August 27, 2026. Normalized users and active owner organizations span the control and tenant databases while opaque 256-bit sessions and all lifecycle tokens are hashed at rest, hostname-scoped where applicable, expiring, single-use, and revocable. Verified-email gating, reset-triggered session revocation, AES-256-GCM-encrypted TOTP secrets, hashed recovery codes, and atomic TOTP replay protection cover the identity lifecycle. Browser flows enforce double-submit CSRF, host-only cookies, MFA-aware login, organization creation/switching, and HTMX-aware authentication redirects. Owner and administrator collaboration uses organization-scoped role checks, invited-email matching, invitation revocation, and immediate member-session invalidation. Every app request resolves the selected organization through the authenticated membership before opening a bound `TenantStore`; route and repository tests cover forged selections, role denial, cross-organization access denial, and independent tenant files.
 
 ### Milestone 2: Bound-book MVP
 
@@ -319,8 +321,6 @@ Exit gate: production readiness review and documented out-of-business/export pro
 ## 12. Immediate Backlog
 
 1. Finalize the product name, primary platform domain, supported FFL types, and launch jurisdiction.
-2. Implement control-database repositories for users, organizations, memberships, invitations, sessions, and custom domains.
-3. Add registration, login, organization creation, invitation acceptance, and membership revocation.
-4. Add request-level host resolution, scoped tenant-store routing, organization authorization, and host-switching isolation tests.
-5. Create the first vertical slice: add a book, acquire a firearm, view on-hand inventory, correct a record, and inspect the audit trail.
-6. Engage firearms-compliance counsel before locking the acquisition/disposition schema or starting Form 4473.
+2. Complete control-database repositories and edge integration for custom domains in M5.
+3. Create the first vertical slice: add a book, acquire a firearm, view on-hand inventory, correct a record, and inspect the audit trail.
+4. Engage firearms-compliance counsel before locking the acquisition/disposition schema or starting Form 4473.

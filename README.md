@@ -19,6 +19,8 @@ make dev
 
 Open <http://localhost:8080/app>. On startup, JoeFFL creates and migrates `var/data/control.sqlite`; organization database files are provisioned under `var/data/tenants/` as organizations are created. The demonstration dashboard does not read tenant inventory yet.
 
+Development displays email-verification and password-reset links in the browser. Outside development/test, configure `PUBLIC_BASE_URL`, `SMTP_ADDRESS`, `SMTP_FROM`, and a stable `MFA_ENCRYPTION_KEY`; startup rejects production configuration that lacks them. Generate the MFA key with `openssl rand -base64 32`. SMTP credentials are optional only when the relay does not require authentication.
+
 SQLite runs in WAL mode with foreign keys, full synchronous durability, a bounded busy timeout, and startup integrity checks. Keep `var/data` on local persistent storage rather than NFS or a generic shared volume.
 
 ## Common commands
@@ -34,6 +36,8 @@ make build         # Build bin/joeffl
 `make test` uses the external linker on macOS to work around a Mach-O issue in some Go 1.22 installations.
 
 Control and tenant migrations are embedded from `internal/platform/database/migrations` and applied automatically. Architecture decisions are recorded in `docs/adr`.
+
+Identity flows include verified-email gating, Argon2id password reset with session revocation, encrypted TOTP enrollment, one-time recovery codes, and replay-resistant MFA login. Organization selection is stored in a host-only cookie but resolved against the authenticated membership before a bound tenant database is opened.
 
 ## Compliance status
 

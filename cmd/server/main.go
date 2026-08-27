@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/joewils/joeffl/internal/config"
+	"github.com/joewils/joeffl/internal/identity"
+	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/platform/database"
+	platformmail "github.com/joewils/joeffl/internal/platform/mail"
 	"github.com/joewils/joeffl/internal/web"
 )
 
@@ -40,12 +43,35 @@ func main() {
 			logger.Error("close database", "error", err)
 		}
 	}()
+	authService, err := identity.NewAuthService(databaseManager.Control(), cfg.MFAEncryptionKey)
+	if err != nil {
+		logger.Error("create authentication service", "error", err)
+		os.Exit(1)
+	}
+	organizationService := organizations.NewService(databaseManager.Control(), databaseManager)
+	collaborationService := organizations.NewCollaborationService(databaseManager.Control())
+	var mailer web.MessageSender
+	if cfg.SMTPAddress != "" {
+		mailer, err = platformmail.NewSMTP(cfg.SMTPAddress, cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPFrom)
+		if err != nil {
+			logger.Error("create SMTP mailer", "error", err)
+			os.Exit(1)
+		}
+	}
 
 	server := &http.Server{
 		Addr: cfg.HTTPAddress,
 		Handler: web.NewServer(web.Dependencies{
-			HealthChecker: databaseManager,
-			Logger:        logger,
+			HealthChecker:   databaseManager,
+			Logger:          logger,
+			Auth:            authService,
+			Organizations:   organizationService,
+			Collaboration:   collaborationService,
+			Tenants:         databaseManager,
+			Mailer:          mailer,
+			PublicBaseURL:   cfg.PublicBaseURL,
+			ExposeDevTokens: cfg.ExposeDevTokens,
+			SecureCookies:   cfg.SecureCookies,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,

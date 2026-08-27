@@ -25,6 +25,8 @@
         <a class="block whitespace-nowrap border-l-2 border-transparent px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-900 hover:text-white" href="#">Bound books</a>
         <a class="block whitespace-nowrap border-l-2 border-transparent px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-900 hover:text-white" href="#">Contacts</a>
         <a class="block whitespace-nowrap border-l-2 border-transparent px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-900 hover:text-white" href="#">Reports</a>
+        {{if .OrganizationID}}<a class="block whitespace-nowrap border-l-2 border-transparent px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-900 hover:text-white" href="/organizations/{{.OrganizationID}}/members">Team</a>{{end}}
+        <a class="block whitespace-nowrap border-l-2 border-transparent px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-900 hover:text-white" href="/account/mfa">Account security</a>
       </nav>
     </aside>
 
@@ -34,13 +36,31 @@
           <p class="mb-1 text-xs font-semibold uppercase text-emerald-700">{{.OrganizationName}}</p>
           <h1 class="text-2xl font-semibold text-zinc-950 sm:text-3xl">Inventory overview</h1>
         </div>
-        <button
-          class="border border-zinc-950 bg-white px-3 py-2 text-sm font-semibold text-zinc-950 shadow-[3px_3px_0_#18181b] hover:bg-amber-50 active:translate-x-[1px] active:translate-y-[1px] active:shadow-[2px_2px_0_#18181b]"
-          type="button"
-          hx-get="/app/dashboard/stats"
-          hx-target="#inventory-stats"
-          hx-swap="outerHTML"
-        >Refresh</button>
+        <div class="flex items-center gap-3">
+          {{if gt (len .Organizations) 1}}
+          <form method="post" action="/organizations/switch">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <label class="sr-only" for="organization-switcher">Organization</label>
+            <select id="organization-switcher" class="border border-zinc-400 bg-white px-2 py-2 text-sm" name="organization_id" onchange="this.form.submit()">
+              {{range .Organizations}}<option value="{{.ID}}"{{if eq .ID $.OrganizationID}} selected{{end}}>{{.DisplayName}}</option>{{end}}
+            </select>
+          </form>
+          {{end}}
+          {{if .UserName}}<span class="text-sm text-zinc-600">{{.UserName}}</span>{{end}}
+          <button
+            class="border border-zinc-950 bg-white px-3 py-2 text-sm font-semibold text-zinc-950 shadow-[3px_3px_0_#18181b] hover:bg-amber-50 active:translate-x-[1px] active:translate-y-[1px] active:shadow-[2px_2px_0_#18181b]"
+            type="button"
+            hx-get="/app/dashboard/stats"
+            hx-target="#inventory-stats"
+            hx-swap="outerHTML"
+          >Refresh</button>
+          {{if .CSRFToken}}
+          <form method="post" action="/logout">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <button class="px-2 py-2 text-sm font-semibold text-zinc-700 underline underline-offset-4" type="submit">Sign out</button>
+          </form>
+          {{end}}
+        </div>
       </header>
 
       <section class="mt-7" aria-labelledby="inventory-heading">

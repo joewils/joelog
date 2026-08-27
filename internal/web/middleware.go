@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -38,11 +39,27 @@ func requestLogger(logger *slog.Logger, next http.Handler) http.Handler {
 		logger.Info("HTTP request",
 			"request_id", RequestID(request.Context()),
 			"method", request.Method,
-			"path", request.URL.Path,
+			"path", safeLogPath(request.URL.Path),
 			"status", recorder.status,
 			"duration_ms", time.Since(started).Milliseconds(),
 		)
 	})
+}
+
+func safeLogPath(path string) string {
+	if strings.HasPrefix(path, "/invitations/") {
+		if strings.HasSuffix(path, "/accept") {
+			return "/invitations/[redacted]/accept"
+		}
+		return "/invitations/[redacted]"
+	}
+	if strings.HasPrefix(path, "/verify-email/confirm/") {
+		return "/verify-email/confirm/[redacted]"
+	}
+	if strings.HasPrefix(path, "/reset-password/") {
+		return "/reset-password/[redacted]"
+	}
+	return path
 }
 
 func RequestID(ctx context.Context) string {

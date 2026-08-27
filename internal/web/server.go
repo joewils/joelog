@@ -8,26 +8,53 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/joewils/joeffl/internal/identity"
+	"github.com/joewils/joeffl/internal/organizations"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 //go:embed templates/*.html static
 var content embed.FS
 
 type pageData struct {
+	OrganizationID   string
 	OrganizationName string
 	CurrentTime      string
+	UserName         string
+	CSRFToken        string
+	Organizations    []organizations.Organization
 }
 
 type HealthChecker interface {
 	Health(context.Context) error
 }
 
+type TenantStoreProvider interface {
+	OpenTenant(context.Context, string) (*platformdb.TenantStore, error)
+}
+
+type MessageSender interface {
+	Send(context.Context, string, string, string) error
+}
+
 type Dependencies struct {
-	HealthChecker HealthChecker
-	Logger        *slog.Logger
+	HealthChecker   HealthChecker
+	Logger          *slog.Logger
+	Auth            *identity.AuthService
+	Organizations   *organizations.Service
+	Collaboration   *organizations.CollaborationService
+	Tenants         TenantStoreProvider
+	Mailer          MessageSender
+	PublicBaseURL   string
+	ExposeDevTokens bool
+	SecureCookies   bool
 }
 
 func NewServer(dependencies Dependencies) http.Handler {
+	if dependencies.Logger == nil {
+		dependencies.Logger = slog.Default()
+	}
 	templates := template.Must(template.ParseFS(content, "templates/*.html"))
 	staticFiles, err := fs.Sub(content, "static")
 	if err != nil {
@@ -43,18 +70,27 @@ func NewServer(dependencies Dependencies) http.Handler {
 		}
 		http.Redirect(response, request, "/app", http.StatusSeeOther)
 	})
-	mux.HandleFunc("GET /app", func(response http.ResponseWriter, _ *http.Request) {
+	dashboardHandler := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := templates.ExecuteTemplate(response, "layout", newPageData()); err != nil {
 			http.Error(response, "render page", http.StatusInternalServerError)
 		}
 	})
-	mux.HandleFunc("GET /app/dashboard/stats", func(response http.ResponseWriter, _ *http.Request) {
+	statsHandler := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := templates.ExecuteTemplate(response, "stats", newPageData()); err != nil {
 			http.Error(response, "render statistics", http.StatusInternalServerError)
 		}
 	})
+	if dependencies.Auth != nil && dependencies.Organizations != nil {
+		authHandlers := newAuthHandlers(templates, dependencies)
+		authHandlers.register(mux)
+		mux.Handle("GET /app", authHandlers.requireUser(authHandlers.requireTenant(http.HandlerFunc(authHandlers.dashboard))))
+		mux.Handle("GET /app/dashboard/stats", authHandlers.requireUser(authHandlers.requireTenant(statsHandler)))
+	} else {
+		mux.Handle("GET /app", dashboardHandler)
+		mux.Handle("GET /app/dashboard/stats", statsHandler)
+	}
 	mux.HandleFunc("GET /healthz", func(response http.ResponseWriter, request *http.Request) {
 		if dependencies.HealthChecker != nil {
 			ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
