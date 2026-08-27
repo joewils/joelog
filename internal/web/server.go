@@ -1,9 +1,11 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"html/template"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -16,7 +18,16 @@ type pageData struct {
 	CurrentTime      string
 }
 
-func NewServer() http.Handler {
+type HealthChecker interface {
+	Health(context.Context) error
+}
+
+type Dependencies struct {
+	HealthChecker HealthChecker
+	Logger        *slog.Logger
+}
+
+func NewServer(dependencies Dependencies) http.Handler {
 	templates := template.Must(template.ParseFS(content, "templates/*.html"))
 	staticFiles, err := fs.Sub(content, "static")
 	if err != nil {
@@ -44,13 +55,24 @@ func NewServer() http.Handler {
 			http.Error(response, "render statistics", http.StatusInternalServerError)
 		}
 	})
-	mux.HandleFunc("GET /healthz", func(response http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", func(response http.ResponseWriter, request *http.Request) {
+		if dependencies.HealthChecker != nil {
+			ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
+			defer cancel()
+			if err := dependencies.HealthChecker.Health(ctx); err != nil {
+				dependencies.Logger.Error("health check failed", "request_id", RequestID(ctx), "error", err)
+				http.Error(response, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		response.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		response.WriteHeader(http.StatusOK)
 		_, _ = response.Write([]byte("ok\n"))
 	})
 
-	return securityHeaders(mux)
+	handler := securityHeaders(mux)
+	handler = requestLogger(dependencies.Logger, handler)
+	return requestID(handler)
 }
 
 func newPageData() pageData {

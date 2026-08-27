@@ -4,3 +4,4 @@ bin/
 coverage.out
 node_modules/
 tmp/
+var/data/

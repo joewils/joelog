@@ -8,32 +8,32 @@ See [PLAN.md](PLAN.md) for the feature inventory, architecture, custom-domain de
 
 - Go 1.22 or newer
 - Node.js 20 or newer
-- Docker with Compose for local PostgreSQL
 
 ## Setup
 
 ```sh
 cp .env.example .env
 make setup
-make db-up
-make migrate-up
 make dev
 ```
 
-Open <http://localhost:8080/app>. The database is prepared for upcoming tenant features, but the demonstration dashboard does not connect to it yet.
+Open <http://localhost:8080/app>. On startup, JoeFFL creates and migrates `var/data/control.sqlite`; organization database files are provisioned under `var/data/tenants/` as organizations are created. The demonstration dashboard does not read tenant inventory yet.
+
+SQLite runs in WAL mode with foreign keys, full synchronous durability, a bounded busy timeout, and startup integrity checks. Keep `var/data` on local persistent storage rather than NFS or a generic shared volume.
 
 ## Common commands
 
 ```sh
 make assets        # Build Tailwind and copy HTMX locally
 make test          # Run all Go tests
-make check         # Build assets and run tests
+make lint          # Run Go static analysis
+make check         # Build assets, vet, and test
 make build         # Build bin/joeffl
-make db-down       # Stop local PostgreSQL
-make migrate-down  # Roll back one migration
 ```
 
 `make test` uses the external linker on macOS to work around a Mach-O issue in some Go 1.22 installations.
+
+Control and tenant migrations are embedded from `internal/platform/database/migrations` and applied automatically. Architecture decisions are recorded in `docs/adr`.
 
 ## Compliance status
 

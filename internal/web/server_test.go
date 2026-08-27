@@ -1,6 +1,10 @@
 package web
 
 import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,7 +15,7 @@ func TestHealth(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	response := httptest.NewRecorder()
 
-	NewServer().ServeHTTP(response, request)
+	testServer(nil).ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, response.Code)
@@ -25,7 +29,7 @@ func TestDashboardIncludesHTMXStats(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/app", nil)
 	response := httptest.NewRecorder()
 
-	NewServer().ServeHTTP(response, request)
+	testServer(nil).ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, response.Code)
@@ -39,7 +43,7 @@ func TestDashboardStatsPartial(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/app/dashboard/stats", nil)
 	response := httptest.NewRecorder()
 
-	NewServer().ServeHTTP(response, request)
+	testServer(nil).ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, response.Code)
@@ -50,4 +54,44 @@ func TestDashboardStatsPartial(t *testing.T) {
 	if !strings.Contains(response.Body.String(), "On hand") {
 		t.Fatal("expected statistics markup")
 	}
+}
+
+func TestHealthReportsDependencyFailure(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	response := httptest.NewRecorder()
+
+	testServer(stubHealthChecker{err: errors.New("database unavailable")}).ServeHTTP(response, request)
+
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected status %d, got %d", http.StatusServiceUnavailable, response.Code)
+	}
+}
+
+func TestResponseIncludesGeneratedRequestID(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.Header.Set("X-Request-ID", "untrusted-client-value")
+	response := httptest.NewRecorder()
+
+	testServer(nil).ServeHTTP(response, request)
+
+	requestID := response.Header().Get("X-Request-ID")
+	if len(requestID) != 32 {
+		t.Fatalf("expected generated 32-character request ID, got %q", requestID)
+	}
+	if requestID == "untrusted-client-value" {
+		t.Fatal("expected client request ID to be replaced")
+	}
+}
+
+type stubHealthChecker struct {
+	err error
+}
+
+func (checker stubHealthChecker) Health(context.Context) error {
+	return checker.err
+}
+
+func testServer(healthChecker HealthChecker) http.Handler {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return NewServer(Dependencies{HealthChecker: healthChecker, Logger: logger})
 }

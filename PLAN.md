@@ -220,6 +220,21 @@ Regulations to validate with counsel include 27 CFR Part 478, ATF Rulings 2016-1
 
 ## 10. Delivery Milestones
 
+Status as of August 27, 2026:
+
+| ID | Milestone | Status | Current evidence | Next checkpoint |
+| --- | --- | --- | --- | --- |
+| M0 | Foundation | Complete | Go/HTMX/Tailwind server, SQLite control and tenant stores, embedded migrations, required PRAGMAs, integrity health checks, request IDs, structured logs, CI, ADRs, isolation tests, and local commands pass. | Begin M1 identity, organization, and request-level tenant routing work. |
+| M1 | Identity and organizations | Not started | Requirements and tenant-isolation approach are documented. | Implement the control schema, authentication, organization creation, memberships, invitations, and isolation tests. |
+| M2 | Bound-book MVP | Not started | Feature scope and core entities are documented. | Validate acquisition/disposition rules with compliance counsel, then implement the first bound-book vertical slice. |
+| M3 | Audits and reports | Not started | Audit, export, inventory-audit, and label requirements are documented. | Define versioned export formats and representative golden fixtures. |
+| M4 | Documents and operational hardening | Not started | Storage, scanning, backup, restore, security, and accessibility requirements are documented. | Select object storage and SQLite replication/backup services and document restore objectives. |
+| M5 | Custom domains | Not started | CNAME verification, TLS, host routing, and session handoff are designed. | Select an edge provider and prototype the complete hostname activation lifecycle. |
+| M6 | Electronic Form 4473 | Not started | Functional, retention, legal-review, and security gates are documented. | Obtain compliance review before finalizing the versioned form schema. |
+| M7 | Billing and launch | Not started | Billing, entitlement, onboarding, and launch requirements are documented. | Select a billing provider and define plans only after the regulated-record MVP is validated. |
+
+Status definitions: **Not started** has no implementation work; **In progress** has implementation work but has not passed its exit gate; **Blocked** cannot proceed because a named dependency is unresolved; **Complete** has passed its exit gate. Update the date, evidence, and next checkpoint whenever a milestone changes status.
+
 ### Milestone 0: Foundation
 
 - Go server, configuration, graceful shutdown, templates, HTMX, Tailwind, health checks, and local developer commands.
@@ -228,6 +243,8 @@ Regulations to validate with counsel include 27 CFR Part 478, ATF Rulings 2016-1
 - Architecture decision records for tenant isolation, record versioning, authentication, and custom domains.
 
 Exit gate: reproducible setup; lint, test, and asset builds pass; health and dashboard smoke tests pass.
+
+Completed August 27, 2026. Verified with `make setup`, `make check`, `make build`, race-enabled tests, and live health/dashboard requests against a newly migrated SQLite control database.
 
 ### Milestone 1: Identity and organizations
 
@@ -302,8 +319,8 @@ Exit gate: production readiness review and documented out-of-business/export pro
 ## 12. Immediate Backlog
 
 1. Finalize the product name, primary platform domain, supported FFL types, and launch jurisdiction.
-2. Replace the current database scaffold with SQLite, Goose, `modernc.org/sqlite`, and separate control and tenant schemas.
-3. Add the tenant database registry, scoped `TenantStore`, SQLite PRAGMA initialization, handle lifecycle limits, and cross-tenant isolation tests before implementing tenant-owned features.
-4. Implement authentication and invitation acceptance.
+2. Implement control-database repositories for users, organizations, memberships, invitations, sessions, and custom domains.
+3. Add registration, login, organization creation, invitation acceptance, and membership revocation.
+4. Add request-level host resolution, scoped tenant-store routing, organization authorization, and host-switching isolation tests.
 5. Create the first vertical slice: add a book, acquire a firearm, view on-hand inventory, correct a record, and inspect the audit trail.
 6. Engage firearms-compliance counsel before locking the acquisition/disposition schema or starting Form 4473.
