@@ -1,0 +1,387 @@
+# Deploying JoeLog to NearlyFreeSpeech.NET
+
+This runbook targets a supervised JoeLog daemon behind a NearlyFreeSpeech.NET
+(NFSN) HTTP proxy, with NFSN MariaDB as the production database. NFSN member
+sites currently run FreeBSD on 64-bit AMD hardware, so release artifacts must
+target `freebsd/amd64`.
+
+## Deployment status
+
+[ADR 0001](docs/adr/0001-mariadb-tenant-isolation.md) replaces per-organization
+SQLite files with one shared MariaDB schema. The server, admin CLI, schema, and
+organization-bound repositories now use MariaDB. Development and test apply
+migrations automatically; production startup only verifies the expected schema
+version.
+
+```sh
+make test
+```
+
+The suite provisions MariaDB 11.8 and exercises application repositories,
+composite tenant foreign keys, atomic writes, conflict detection, rollback,
+tenant row locks, strict sessions, and web handlers.
+
+Production deployment remains blocked until all of these are complete and
+recorded:
+
+1. Implement and verify an independent encrypted MariaDB logical backup and
+   restore workflow. The application intentionally has no backup CLI yet.
+2. Repeat the integration suite against a disposable NFSN MariaDB database using
+   production connection security and resource limits.
+3. Complete a production-like restore drill and reconcile schema version, row
+   counts, tenant constraints, audit chains, and application behavior.
+4. Complete the legal, security, penetration, and WCAG 2.2 AA gates in
+   [PLAN.md](PLAN.md).
+
+Do not retain SQLite as a production fallback or silently use rollback-journal
+mode. That would create a second persistence architecture with different locking
+and failure behavior.
+
+## Target architecture
+
+```text
+Internet
+  -> NFSN TLS and HTTP proxy
+  -> supervised JoeLog FreeBSD daemon
+       -> NFSN MariaDB over an authenticated, verified connection
+       -> private S3 attachment bucket
+      -> NFSN backups and independent encrypted logical exports
+       -> loopback ClamAV daemon
+       -> STARTTLS SMTP relay
+```
+
+MariaDB stores global control rows and all tenant-owned rows in one InnoDB
+schema. Tenant isolation is enforced by organization-bound repositories plus
+composite database keys. Do not create databases, tables, or table prefixes from
+tenant input.
+
+Run one application release at a time until migration and concurrency tests
+explicitly approve another topology. MariaDB supports multiple application
+connections; this restriction prevents mixed-version writes during the initial
+cutover rather than compensating for database file locking.
+
+## Runtime layout
+
+Use the absolute paths shown for the specific NFSN site:
+
+```text
+/home/protected/joeffl/
+  releases/            immutable, versioned FreeBSD binaries
+  current -> releases/<release-id>
+  run-joeffl.sh        supervised daemon run script
+  joeffl.env           secrets and runtime configuration
+  exports/             optional encrypted logical-backup staging
+```
+
+Keep binaries, exports, and secrets outside `public`. MariaDB data does not live
+in the site filesystem. Treat `exports` as temporary staging, not an independent
+backup destination, and remove each export after verified off-site replication.
+
+## Build the FreeBSD release
+
+Build from a clean, tested checkout on a trusted workstation. Generate web
+assets before compilation because they are embedded in the binary. The MariaDB
+driver supports pure-Go cross-compilation.
+
+```sh
+make check
+make mariadb-spike
+mkdir -p dist
+CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
+  go build -trimpath -ldflags='-s -w' -o dist/joeffl ./cmd/server
+CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
+  go build -trimpath -ldflags='-s -w' -o dist/joeffl-admin ./cmd/admin
+shasum -a 256 dist/joeffl dist/joeffl-admin > dist/SHA256SUMS
+file dist/joeffl dist/joeffl-admin
+```
+
+Do not use the repository's macOS-specific external-linking flags for the
+FreeBSD release. Record the source revision, migration version, Go dependency
+manifest, and checksums with each release.
+
+## Provision MariaDB
+
+Create a dedicated production database and application identity in the NFSN
+member interface. Record the NFSN-provided hostname, port, database name,
+username, password, CA or verification mechanism, connection limit, storage
+limit, backup service, and restore procedure in the private operations record.
+
+Use separate identities when NFSN permits them:
+
+- The migration identity may create and alter the JoeLog schema. It is available
+  only during controlled migrations.
+- The runtime identity has only the DML privileges needed by the running server.
+- A backup identity has only the privileges required for consistent logical
+  exports and restore verification.
+
+Require an authenticated encrypted connection and verify the server identity.
+Production configuration requires `MARIADB_TLS_MODE=verify-full`; there is no
+runtime exception for an unverified or plaintext database connection.
+
+Each pooled connection must establish and verify:
+
+```sql
+SET SESSION sql_mode =
+  'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+SET SESSION time_zone = '+00:00';
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+SELECT @@SESSION.sql_mode,
+       @@SESSION.time_zone,
+       @@SESSION.tx_isolation;
+```
+
+Use `utf8mb4` and explicit collations. Store UUID keys with an ASCII binary
+collation or an equivalent binary representation. Verify every production table
+is InnoDB. Do not assume global defaults can be changed on managed hosting; the
+connection layer must apply settings whenever a pooled connection is created.
+
+## Apply the schema
+
+The embedded migration at
+`internal/platform/database/migrations/mariadb/00001_schema.sql` defines the
+shared InnoDB schema. Add future changes as ordered Goose migrations and run
+them in CI against MariaDB 11.8.
+
+Migration review must reject:
+
+- A tenant-owned table without a non-null `organization_id`.
+- A tenant relationship whose foreign key omits `organization_id`.
+- A repository query by object ID that omits its bound organization predicate.
+- Trigger ports that weaken immutability, audit chaining, or lifecycle checks.
+- SQLite syntax such as `STRICT`, `COLLATE NOCASE`, `GLOB`, partial indexes,
+  `unixepoch`, `RAISE(ABORT)`, or SQLite `ON CONFLICT` clauses.
+
+Apply migrations once with the migration identity while the application is
+stopped:
+
+```sh
+/home/protected/joeffl/current/joeffl-admin migrate
+```
+
+Do not run multiple migration processes concurrently. Record the before and
+after Goose schema versions. Production application processes verify the
+embedded version and never apply DDL.
+
+For the first production deployment there is no data conversion. If test data
+must be retained, build and verify an explicit export/import tool; do not copy
+SQLite files or translate them with ad hoc shell substitutions.
+
+## Provision external services
+
+### S3-compatible storage
+
+Create a private `S3_BUCKET` for attachments. It must block public access, use
+TLS, and support SSE-S3 requests. The endpoint value is a host with an optional
+port, such as `s3.example.net`; it must not include `https://` or a path. Grant
+only required object operations.
+
+Provision an independent private destination for encrypted logical database
+exports, but do not grant the application access until backup tooling defines
+its least-privilege contract. Configure retention and immutability according to
+the recovery policy.
+
+### ClamAV
+
+JoeLog sends file contents to ClamAV using the unencrypted `INSTREAM` TCP
+protocol. Prefer a `clamd` process on the same NFSN site, listening only on
+loopback, and set `MALWARE_SCANNER_ADDRESS=127.0.0.1:3310`. Confirm NFSN supports
+the binaries, signature updates, memory use, and an additional daemon. Do not
+expose ClamAV on a public TCP port.
+
+### SMTP
+
+Use a submission relay that advertises and requires STARTTLS, normally on port
+587. `SMTP_ADDRESS` is a `host:port` pair. JoeLog does not support implicit-TLS
+SMTP on port 465. Credentials may be omitted only when the relay intentionally
+accepts the NFSN source without authentication.
+
+### Encryption keys
+
+Generate two independent 32-byte keys on a trusted workstation:
+
+```sh
+openssl rand -base64 32
+openssl rand -base64 32
+```
+
+Store them as `MFA_ENCRYPTION_KEY` and `FORM_4473_ENCRYPTION_KEY`. Preserve both
+in an access-controlled secret manager and the disaster-recovery material. Do
+not reuse or rotate a key without an application-level migration plan.
+
+## Install and configure a release
+
+The NFSN daemon runs as `web`. That identity must be able to traverse release
+directories and read the binary and environment file. Do not make secrets
+world-readable to solve a permissions error.
+
+```sh
+mkdir -p /home/protected/joeffl/releases
+mkdir -p /home/protected/joeffl/exports
+```
+
+Upload the two binaries and `SHA256SUMS` using the SSH/SFTP details from the
+member interface. Put each release in a new directory:
+
+```sh
+cd /home/protected/joeffl/releases/<release-id>
+sha256 joeffl joeffl-admin
+chmod 750 joeffl joeffl-admin
+ln -sfn releases/<release-id> /home/protected/joeffl/current
+```
+
+Compare printed digests with `SHA256SUMS` before activating the release. Keep at
+least the current and previous releases.
+
+Create `/home/protected/joeffl/joeffl.env` as a POSIX shell file and restrict its
+permissions. Configure the validated MariaDB connection contract directly:
+
+```sh
+APP_ENV=production
+HTTP_ADDRESS=127.0.0.1:<proxy-port>
+PUBLIC_BASE_URL=https://logs.example.com
+
+MARIADB_ADDRESS=<nfsn-database-host>:<port>
+MARIADB_DATABASE=<database-name>
+MARIADB_USERNAME=<runtime-user>
+MARIADB_PASSWORD='<database-password>'
+MARIADB_TLS_MODE=verify-full
+MARIADB_TLS_CA_FILE=/home/protected/joeffl/nfsn-mariadb-ca.pem
+MARIADB_TLS_SERVER_NAME=<certificate-hostname>
+MARIADB_CONNECT_TIMEOUT=5s
+MARIADB_READ_TIMEOUT=15s
+MARIADB_WRITE_TIMEOUT=15s
+MARIADB_MAX_OPEN_CONNECTIONS=8
+MARIADB_MAX_IDLE_CONNECTIONS=4
+MARIADB_CONNECTION_MAX_LIFETIME=30m
+
+OBJECT_STORAGE_DRIVER=s3
+S3_ENDPOINT=s3.example.net
+S3_BUCKET=joeffl-attachments-production
+S3_ACCESS_KEY='<access-key>'
+S3_SECRET_KEY='<secret-key>'
+S3_USE_TLS=true
+
+MALWARE_SCANNER_ADDRESS=127.0.0.1:3310
+
+COOKIE_SECURE=true
+MFA_ENCRYPTION_KEY='<first-base64-key>'
+FORM_4473_ENCRYPTION_KEY='<second-base64-key>'
+EXPOSE_DEVELOPMENT_TOKENS=false
+
+SMTP_ADDRESS=smtp.example.com:587
+SMTP_USERNAME='<smtp-user>'
+SMTP_PASSWORD='<smtp-password>'
+SMTP_FROM='JoeLog <noreply@example.com>'
+```
+
+Choose an unused NFSN proxy port from 1024 through 65535. `PUBLIC_BASE_URL` must
+be the canonical HTTPS origin without a query string or fragment.
+
+Create `/home/protected/joeffl/run-joeffl.sh`:
+
+```sh
+#!/bin/sh
+set -eu
+set -a
+. /home/protected/joeffl/joeffl.env
+set +a
+exec /home/protected/joeffl/current/joeffl
+```
+
+Make it executable by the daemon identity. The final `exec` keeps JoeLog in the
+foreground and delivers termination signals directly for graceful shutdown.
+
+## Configure NFSN
+
+In the NFSN member interface:
+
+1. Select a site type that supports arbitrary daemons and HTTP proxying.
+2. Add a daemon whose command is `/home/protected/joeffl/run-joeffl.sh` and whose
+   user is `web`.
+3. Proxy base path `/` to the loopback port in `HTTP_ADDRESS`. Assets are
+   embedded, so no application files need to be served from `public`.
+4. Attach the production hostname, configure DNS, and enable an NFSN-managed TLS
+   certificate.
+5. Redirect HTTP to HTTPS. Add HSTS only after HTTPS and recovery access work;
+   JoeLog does not currently emit HSTS itself.
+
+Do not expose the daemon port directly or run JoeLog below a URL prefix. Start
+loopback ClamAV before JoeLog.
+
+## First start and verification
+
+Production startup fails closed when MariaDB is unreachable, TLS identity
+verification fails, session settings cannot be established, or the schema
+version differs from the embedded migration. It also checks the attachment S3
+bucket before listening. After startup, verify:
+
+```sh
+curl --fail --show-error --silent https://logs.example.com/healthz
+```
+
+The expected body is `ok`. Health must include a bounded MariaDB ping and trivial
+query. Also create two organizations and test cross-tenant isolation, concurrent
+regulated writes, email, MFA, clean and rejected uploads, private S3 objects,
+backup completion, restart behavior, and audit-chain verification.
+
+## Backups and restore drills
+
+Use two independent mechanisms:
+
+1. Enable and verify NFSN's MariaDB backup and restore capability.
+2. Produce consistent logical exports, encrypt them, create an authenticated
+   manifest with hashes and schema version, and replicate them to
+   an independently administered private backup destination.
+
+The MariaDB backup implementation is not complete. `joeffl-admin` intentionally
+does not expose backup or restore commands. Do not approve production use until
+the logical export, encryption, manifest verification, off-site replication,
+and restore validation are automated and tested.
+
+A logical export must use a consistent InnoDB snapshot and preserve triggers,
+routines, events, and binary data. Never put a database password on a command
+line or in a world-readable client file. Restore into a new database and verify
+manifest hashes, schema version, row counts, tenant constraints, domain
+invariants, and every audit chain before switching traffic.
+
+Exercise and record recovery at least quarterly. The target is an RPO no greater
+than one hour and an RTO within four hours.
+
+## Deploy and roll back
+
+For each release:
+
+1. Run `make check`, `make mariadb-spike`, and `make accessibility`.
+2. Build both FreeBSD binaries and record revision, checksums, and schema range.
+3. Create and verify a pre-deploy MariaDB backup.
+4. Stop the application when a migration is not mixed-version compatible.
+5. Apply migrations once with the migration identity and verify the schema.
+6. Switch `current`, start the daemon, and complete health and smoke checks.
+7. Verify the first post-deploy backup before completing the rollout.
+
+Prefer expand-and-contract migrations so code can be rolled back without
+restoring data. If the previous binary cannot use the migrated schema, stop the
+daemon and restore the pre-deploy backup into a new database. Never reverse a
+regulated-data migration with unreviewed ad hoc SQL.
+
+## Operations checklist
+
+Monitor daemon state, external health, MariaDB connections and latency, lock
+waits and deadlocks, storage, slow queries, migration version, backup age and
+restore verification, S3 errors, SMTP delivery, ClamAV freshness, and TLS expiry.
+Redact credentials, DSNs, personal data, and regulated content from logs.
+
+Before production use, complete the legal, security, penetration,
+accessibility, and restore-drill gates in `PLAN.md`. JoeLog and its built-in Form
+4473 definition are not currently approved as an ATF-compliant electronic record
+system; deployment does not change that status.
+
+## References
+
+- [ADR 0001: Isolate Tenant Data in a Shared MariaDB Schema](docs/adr/0001-mariadb-tenant-isolation.md)
+- [NFSN: What kind of hardware and OS will my site run on?](https://faq.nearlyfreespeech.net/full/hardware)
+- [NFSN: What is a run script?](https://faq.nearlyfreespeech.net/full/runscript)
+- [MariaDB InnoDB](https://mariadb.com/docs/server/server-usage/storage-engines/innodb)
+- [MariaDB transaction isolation](https://mariadb.com/docs/server/reference/sql-statements/transactions/set-transaction)
+- [MariaDB foreign keys](https://mariadb.com/docs/server/ha-and-performance/optimization-and-tuning/optimization-and-indexes/foreign-keys)

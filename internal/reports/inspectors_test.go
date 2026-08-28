@@ -65,7 +65,7 @@ func TestInspectorGrantScopesScansAndRevokesImmediately(t *testing.T) {
 	}
 }
 
-func TestInspectorGrantExpiresAndCannotCrossTenantFiles(t *testing.T) {
+func TestInspectorGrantExpiresAndCannotCrossOrganizations(t *testing.T) {
 	fixture := newReportsFixture(t, 1)
 	fixedNow := time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
 	fixture.service.now = func() time.Time { return fixedNow }
@@ -80,12 +80,11 @@ func TestInspectorGrantExpiresAndCannotCrossTenantFiles(t *testing.T) {
 		t.Fatalf("expected expired grant denial, got %v", err)
 	}
 
-	manager := reportsTestManager(t)
-	secondStore := provisionReportsTenant(t, manager, secondReportsOrganizationID, "second-reports")
+	secondStore := provisionReportsTenant(t, fixture.manager, secondReportsOrganizationID, "second-reports")
 	defer secondStore.Close()
 	otherTenantInspector, _ := NewService(secondStore, reportsInspectorID, organizations.RoleInspector)
 	otherTenantInspector.now = func() time.Time { return fixedNow }
 	if _, err := otherTenantInspector.InspectorInventory(context.Background()); !errors.Is(err, ErrNoActiveGrant) {
-		t.Fatalf("expected physical tenant grant isolation, got %v", err)
+		t.Fatalf("expected shared-schema organization grant isolation, got %v", err)
 	}
 }

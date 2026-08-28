@@ -50,9 +50,13 @@ func (service *Service) canManageReports() bool {
 	return service.role == organizations.RoleOwner || service.role == organizations.RoleAdmin
 }
 
+func (service *Service) beginTx(ctx context.Context) (*sql.Tx, error) {
+	return service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
 func (service *Service) appendAudit(ctx context.Context, tx *sql.Tx, action, subjectType, subjectID string, payload any) error {
 	return auditlog.Append(ctx, tx, auditlog.Entry{
-		ActorUserID: service.actorID, Action: action, SubjectType: subjectType,
+		OrganizationID: service.store.OrganizationID(), ActorUserID: service.actorID, Action: action, SubjectType: subjectType,
 		SubjectID: subjectID, Payload: payload, OccurredAt: service.now(),
 	})
 }

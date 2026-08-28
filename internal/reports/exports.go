@@ -137,13 +137,18 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 	if err != nil {
 		return ReportRun{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return ReportRun{}, fmt.Errorf("begin report request: %w", err)
 	}
 	defer tx.Rollback()
 	var bookName string
-	if err := tx.QueryRowContext(ctx, `SELECT display_name FROM bound_books WHERE id = ?`, bookID).Scan(&bookName); err != nil {
+	if err := tx.QueryRowContext(ctx, `
+		SELECT display_name
+		FROM bound_books
+		WHERE organization_id = ? AND id = ?
+	`, organizationID, bookID).Scan(&bookName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ReportRun{}, errors.New("bound book not found")
 		}
@@ -160,15 +165,16 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO report_runs (
-			id, report_kind, format, format_version, book_id, options_json, requested_by_user_id, requested_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, reportID, reportKind, format, formatVersion, bookID, string(optionsJSON), service.actorID, requestedAt); err != nil {
+			organization_id, id, report_kind, format, format_version, book_id, options_json, requested_by_user_id, requested_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, organizationID, reportID, reportKind, format, formatVersion, bookID, string(optionsJSON), service.actorID, requestedAt); err != nil {
 		return ReportRun{}, fmt.Errorf("queue bound book report: %w", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"report_id": reportID})
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO jobs (id, kind, payload, available_at) VALUES (?, 'generate_report', ?, ?)
-	`, reportID, string(payload), requestedAt); err != nil {
+		INSERT INTO jobs (organization_id, id, kind, payload, available_at)
+		VALUES (?, ?, 'generate_report', ?, ?)
+	`, organizationID, reportID, string(payload), requestedAt); err != nil {
 		return ReportRun{}, fmt.Errorf("queue report job: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "report.requested", "report", reportID, map[string]any{
@@ -228,7 +234,8 @@ func (service *Service) ProcessReport(ctx context.Context, reportID string) (Rep
 	digest := sha256.Sum256(content)
 	filename := run.ReportKind + "-" + run.BookID + "." + extension
 	completedAt := service.now().UTC().Format(time.RFC3339Nano)
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return ReportArtifact{}, fmt.Errorf("begin report completion: %w", err)
 	}
@@ -236,18 +243,26 @@ func (service *Service) ProcessReport(ctx context.Context, reportID string) (Rep
 	result, err := tx.ExecContext(ctx, `
 		UPDATE report_runs
 		SET status = 'completed', completed_at = ?, row_count = ?, content_type = ?, filename = ?, content = ?, content_sha256 = ?
-		WHERE id = ? AND status = 'running'
-	`, completedAt, rowCount, contentType, filename, content, digest[:], run.ID)
+		WHERE organization_id = ? AND id = ? AND status = 'running'
+	`, completedAt, rowCount, contentType, filename, content, digest[:], organizationID, run.ID)
 	if err != nil {
 		return ReportArtifact{}, fmt.Errorf("complete report: %w", err)
 	}
 	if affected, _ := result.RowsAffected(); affected != 1 {
 		return ReportArtifact{}, errors.New("report is not running")
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE jobs SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'
-	`, completedAt, completedAt, run.ID); err != nil {
+	jobResult, err := tx.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = 'completed', completed_at = ?, updated_at = ?
+		WHERE organization_id = ? AND id = ? AND status = 'running'
+	`, completedAt, completedAt, organizationID, run.ID)
+	if err != nil {
 		return ReportArtifact{}, fmt.Errorf("complete report job: %w", err)
+	}
+	if affected, err := jobResult.RowsAffected(); err != nil {
+		return ReportArtifact{}, fmt.Errorf("confirm report job completion: %w", err)
+	} else if affected != 1 {
+		return ReportArtifact{}, errors.New("report job is not running")
 	}
 	if err := service.appendAudit(ctx, tx, "report.completed", "report", run.ID, map[string]any{
 		"row_count": rowCount, "sha256": fmt.Sprintf("%x", digest),
@@ -271,9 +286,12 @@ func (service *Service) ListReports(ctx context.Context) ([]ReportRun, error) {
 		       COALESCE(reports.completed_at, ''), COALESCE(reports.row_count, 0),
 		       COALESCE(reports.filename, ''), COALESCE(reports.last_error, '')
 		FROM report_runs reports
-		JOIN bound_books books ON books.id = reports.book_id
+		JOIN bound_books books
+		  ON books.organization_id = reports.organization_id
+		 AND books.id = reports.book_id
+		WHERE reports.organization_id = ?
 		ORDER BY reports.requested_at DESC, reports.id DESC
-	`)
+	`, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list reports: %w", err)
 	}
@@ -304,9 +322,11 @@ func (service *Service) ReportArtifactByID(ctx context.Context, reportID string)
 		       reports.completed_at, reports.row_count, reports.filename, COALESCE(reports.last_error, ''),
 		       reports.content_type, reports.content, reports.content_sha256
 		FROM report_runs reports
-		JOIN bound_books books ON books.id = reports.book_id
-		WHERE reports.id = ? AND reports.status = 'completed'
-	`, reportID).Scan(
+		JOIN bound_books books
+		  ON books.organization_id = reports.organization_id
+		 AND books.id = reports.book_id
+		WHERE reports.organization_id = ? AND reports.id = ? AND reports.status = 'completed'
+	`, service.store.OrganizationID(), reportID).Scan(
 		&artifact.ID, &artifact.ReportKind, &artifact.Format, &artifact.FormatVersion,
 		&artifact.BookID, &artifact.BookName, &artifact.Status, &artifact.RequestedAt,
 		&artifact.CompletedAt, &artifact.RowCount, &artifact.Filename, &artifact.LastError,
@@ -322,7 +342,8 @@ func (service *Service) ReportArtifactByID(ctx context.Context, reportID string)
 }
 
 func (service *Service) claimReport(ctx context.Context, reportID string) (ReportRun, error) {
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return ReportRun{}, fmt.Errorf("begin report claim: %w", err)
 	}
@@ -330,25 +351,52 @@ func (service *Service) claimReport(ctx context.Context, reportID string) (Repor
 	startedAt := service.now().UTC().Format(time.RFC3339Nano)
 	var run ReportRun
 	err = tx.QueryRowContext(ctx, `
-		UPDATE report_runs SET status = 'running', started_at = ?
-		WHERE id = ? AND status = 'pending'
-		RETURNING id, report_kind, format, format_version, book_id, options_json, status, requested_at
-	`, startedAt, reportID).Scan(&run.ID, &run.ReportKind, &run.Format, &run.FormatVersion, &run.BookID, &run.OptionsJSON, &run.Status, &run.RequestedAt)
+		SELECT reports.id, reports.report_kind, reports.format, reports.format_version,
+		       reports.book_id, reports.options_json, reports.requested_at
+		FROM report_runs reports
+		JOIN jobs
+		  ON jobs.organization_id = reports.organization_id
+		 AND jobs.id = reports.id
+		WHERE reports.organization_id = ? AND reports.id = ?
+		  AND reports.status = 'pending' AND jobs.status = 'pending' AND jobs.kind = 'generate_report'
+		FOR UPDATE
+	`, organizationID, reportID).Scan(&run.ID, &run.ReportKind, &run.Format, &run.FormatVersion, &run.BookID, &run.OptionsJSON, &run.RequestedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReportRun{}, ErrReportNotFound
 	}
 	if err != nil {
+		return ReportRun{}, fmt.Errorf("lock report claim: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE report_runs
+		SET status = 'running', started_at = ?
+		WHERE organization_id = ? AND id = ? AND status = 'pending'
+	`, startedAt, organizationID, reportID)
+	if err != nil {
 		return ReportRun{}, fmt.Errorf("claim report: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = ?, updated_at = ?
-		WHERE id = ? AND status = 'pending'
-	`, startedAt, startedAt, reportID); err != nil {
+	if affected, err := result.RowsAffected(); err != nil {
+		return ReportRun{}, fmt.Errorf("confirm report claim: %w", err)
+	} else if affected != 1 {
+		return ReportRun{}, errors.New("report is no longer pending")
+	}
+	result, err = tx.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = 'running', attempts = attempts + 1, locked_at = ?, updated_at = ?
+		WHERE organization_id = ? AND id = ? AND status = 'pending'
+	`, startedAt, startedAt, organizationID, reportID)
+	if err != nil {
 		return ReportRun{}, fmt.Errorf("claim report job: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return ReportRun{}, fmt.Errorf("confirm report job claim: %w", err)
+	} else if affected != 1 {
+		return ReportRun{}, errors.New("report job is no longer pending")
 	}
 	if err := tx.Commit(); err != nil {
 		return ReportRun{}, fmt.Errorf("commit report claim: %w", err)
 	}
+	run.Status = "running"
 	return run, nil
 }
 
@@ -358,20 +406,40 @@ func (service *Service) failReport(ctx context.Context, reportID string, failure
 	if len(message) > 1000 {
 		message = message[:1000]
 	}
-	_, _ = service.store.DB().ExecContext(ctx, `
-		UPDATE report_runs SET status = 'failed', completed_at = ?, last_error = ? WHERE id = ? AND status = 'running'
-	`, completedAt, message, reportID)
-	_, _ = service.store.DB().ExecContext(ctx, `
-		UPDATE jobs SET status = 'failed', completed_at = ?, last_error = ?, updated_at = ? WHERE id = ? AND status = 'running'
-	`, completedAt, message, completedAt, reportID)
+	tx, err := service.beginTx(ctx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	organizationID := service.store.OrganizationID()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE report_runs
+		SET status = 'failed', completed_at = ?, last_error = ?
+		WHERE organization_id = ? AND id = ? AND status = 'running'
+	`, completedAt, message, organizationID, reportID); err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = 'failed', completed_at = ?, last_error = ?, updated_at = ?
+		WHERE organization_id = ? AND id = ? AND status = 'running'
+	`, completedAt, message, completedAt, organizationID, reportID); err != nil {
+		return
+	}
+	_ = tx.Commit()
 }
 
 func (service *Service) loadBoundBookExport(ctx context.Context, bookID string) (BoundBookExport, error) {
+	organizationID := service.store.OrganizationID()
 	export := BoundBookExport{FormatVersion: BoundBookFormatVersion, BookID: bookID, Records: make([]BoundBookRow, 0)}
 	err := service.store.DB().QueryRowContext(ctx, `
 		SELECT books.display_name, licenses.display_name, COALESCE(licenses.license_number, '')
-		FROM bound_books books JOIN licenses ON licenses.id = books.license_id WHERE books.id = ?
-	`, bookID).Scan(&export.BookName, &export.LicenseName, &export.LicenseNumber)
+		FROM bound_books books
+		JOIN licenses
+		  ON licenses.organization_id = books.organization_id
+		 AND licenses.id = books.license_id
+		WHERE books.organization_id = ? AND books.id = ?
+	`, organizationID, bookID).Scan(&export.BookName, &export.LicenseName, &export.LicenseNumber)
 	if err != nil {
 		return BoundBookExport{}, fmt.Errorf("load bound book export heading: %w", err)
 	}
@@ -384,11 +452,18 @@ func (service *Service) loadBoundBookExport(ctx context.Context, bookID string) 
 		       COALESCE(disposition.ffl_number, '')
 		FROM firearm_records records
 		JOIN firearm_record_versions versions
-		  ON versions.firearm_id = records.id AND versions.version = records.current_version
-		JOIN contacts acquisition ON acquisition.id = versions.acquisition_contact_id
-		LEFT JOIN contacts disposition ON disposition.id = versions.disposition_contact_id
-		WHERE records.book_id = ? ORDER BY records.record_number, records.id
-	`, bookID)
+		  ON versions.organization_id = records.organization_id
+		 AND versions.firearm_id = records.id
+		 AND versions.version = records.current_version
+		JOIN contacts acquisition
+		  ON acquisition.organization_id = records.organization_id
+		 AND acquisition.id = versions.acquisition_contact_id
+		LEFT JOIN contacts disposition
+		  ON disposition.organization_id = records.organization_id
+		 AND disposition.id = versions.disposition_contact_id
+		WHERE records.organization_id = ? AND records.book_id = ?
+		ORDER BY records.record_number, records.id
+	`, organizationID, bookID)
 	if err != nil {
 		return BoundBookExport{}, fmt.Errorf("query bound book export: %w", err)
 	}
@@ -410,19 +485,30 @@ func (service *Service) loadBoundBookExport(ctx context.Context, bookID string) 
 }
 
 func (service *Service) loadCollectionInventoryExport(ctx context.Context, bookID string, includeLocation bool) (CollectionInventoryExport, error) {
+	organizationID := service.store.OrganizationID()
 	export := CollectionInventoryExport{
 		FormatVersion: CollectionInventoryFormatVersion, BookID: bookID,
 		IncludesLocation: includeLocation, Records: make([]CollectionInventoryRow, 0),
 	}
-	if err := service.store.DB().QueryRowContext(ctx, `SELECT display_name FROM bound_books WHERE id = ?`, bookID).Scan(&export.BookName); err != nil {
+	if err := service.store.DB().QueryRowContext(ctx, `
+		SELECT display_name
+		FROM bound_books
+		WHERE organization_id = ? AND id = ?
+	`, organizationID, bookID).Scan(&export.BookName); err != nil {
 		return CollectionInventoryExport{}, fmt.Errorf("load collection inventory heading: %w", err)
 	}
 	rows, err := service.store.DB().QueryContext(ctx, `
-		WITH RECURSIVE location_paths(id, path) AS (
-			SELECT id, name FROM storage_locations WHERE parent_id IS NULL
+		WITH RECURSIVE location_paths(organization_id, id, path) AS (
+			SELECT organization_id, id, name
+			FROM storage_locations
+			WHERE organization_id = ? AND parent_id IS NULL
 			UNION ALL
-			SELECT child.id, parent.path || ' / ' || child.name
-			FROM storage_locations child JOIN location_paths parent ON parent.id = child.parent_id
+			SELECT child.organization_id, child.id, CONCAT(parent.path, ' / ', child.name)
+			FROM storage_locations child
+			JOIN location_paths parent
+			  ON parent.organization_id = child.organization_id
+			 AND parent.id = child.parent_id
+			WHERE child.organization_id = ?
 		)
 		SELECT records.id, records.record_number, records.status,
 		       versions.serial_number, versions.manufacturer, COALESCE(versions.importer, ''),
@@ -432,12 +518,21 @@ func (service *Service) loadCollectionInventoryExport(ctx context.Context, bookI
 		       CASE WHEN ? THEN COALESCE(custodian.display_name, '') ELSE '' END
 		FROM firearm_records records
 		JOIN firearm_record_versions versions
-		  ON versions.firearm_id = records.id AND versions.version = records.current_version
-		LEFT JOIN firearm_possession_states possession ON possession.firearm_id = records.id
-		LEFT JOIN location_paths paths ON paths.id = possession.current_location_id
-		LEFT JOIN contacts custodian ON custodian.id = possession.current_custodian_contact_id
-		WHERE records.book_id = ? ORDER BY records.record_number, records.id
-	`, includeLocation, includeLocation, includeLocation, bookID)
+		  ON versions.organization_id = records.organization_id
+		 AND versions.firearm_id = records.id
+		 AND versions.version = records.current_version
+		LEFT JOIN firearm_possession_states possession
+		  ON possession.organization_id = records.organization_id
+		 AND possession.firearm_id = records.id
+		LEFT JOIN location_paths paths
+		  ON paths.organization_id = possession.organization_id
+		 AND paths.id = possession.current_location_id
+		LEFT JOIN contacts custodian
+		  ON custodian.organization_id = records.organization_id
+		 AND custodian.id = possession.current_custodian_contact_id
+		WHERE records.organization_id = ? AND records.book_id = ?
+		ORDER BY records.record_number, records.id
+	`, organizationID, organizationID, includeLocation, includeLocation, includeLocation, organizationID, bookID)
 	if err != nil {
 		return CollectionInventoryExport{}, fmt.Errorf("query collection inventory export: %w", err)
 	}

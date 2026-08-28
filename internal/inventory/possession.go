@@ -115,7 +115,7 @@ func (service *Service) CurrentPossession(ctx context.Context, recordID string) 
 	if err != nil {
 		return PossessionState{}, err
 	}
-	return loadPossessionState(ctx, service.store.DB(), recordID)
+	return loadPossessionState(ctx, service.store.DB(), service.store.OrganizationID(), recordID)
 }
 
 func (service *Service) PossessionHistory(ctx context.Context, recordID string) ([]PossessionEvent, error) {
@@ -127,9 +127,9 @@ func (service *Service) PossessionHistory(ctx context.Context, recordID string) 
 		return nil, err
 	}
 	rows, err := service.store.DB().QueryContext(ctx, possessionEventSelect+`
-		WHERE firearm_id = ?
-		ORDER BY effective_at DESC, recorded_at DESC, id DESC
-	`, recordID)
+		WHERE events.organization_id = ? AND events.firearm_id = ?
+		ORDER BY events.effective_at DESC, events.recorded_at DESC, events.id DESC
+	`, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return nil, fmt.Errorf("query possession history: %w", err)
 	}
@@ -189,7 +189,10 @@ func (service *Service) VerifyPossessionProjection(ctx context.Context) (int, er
 	if !service.role.CanManageLocations() {
 		return 0, ErrForbidden
 	}
-	rows, err := service.store.DB().QueryContext(ctx, possessionEventSelect+` ORDER BY recorded_at, id`)
+	rows, err := service.store.DB().QueryContext(ctx, possessionEventSelect+`
+		WHERE events.organization_id = ?
+		ORDER BY events.recorded_at, events.id
+	`, service.store.OrganizationID())
 	if err != nil {
 		return 0, fmt.Errorf("read possession events for verification: %w", err)
 	}
@@ -224,9 +227,10 @@ func (service *Service) VerifyPossessionProjection(ctx context.Context) (int, er
 	var missing int
 	if err := service.store.DB().QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM firearm_records records
-		LEFT JOIN firearm_possession_states states ON states.firearm_id = records.id
-		WHERE states.firearm_id IS NULL
-	`).Scan(&missing); err != nil {
+		LEFT JOIN firearm_possession_states states
+		  ON states.organization_id = records.organization_id AND states.firearm_id = records.id
+		WHERE records.organization_id = ? AND states.firearm_id IS NULL
+	`, service.store.OrganizationID()).Scan(&missing); err != nil {
 		return 0, fmt.Errorf("count missing possession projections: %w", err)
 	}
 	if missing != 0 {
@@ -236,11 +240,16 @@ func (service *Service) VerifyPossessionProjection(ctx context.Context) (int, er
 		SELECT states.firearm_id, states.status, COALESCE(states.current_location_id, ''),
 		       COALESCE(states.current_custodian_contact_id, ''), states.last_event_id, states.version,
 		       events.to_status, COALESCE(events.to_location_id, ''), COALESCE(events.custodian_contact_id, ''),
-		       (SELECT COUNT(*) FROM firearm_possession_events counted WHERE counted.firearm_id = states.firearm_id),
-		       (SELECT latest.id FROM firearm_possession_events latest WHERE latest.firearm_id = states.firearm_id ORDER BY latest.recorded_at DESC, latest.id DESC LIMIT 1)
+		       (SELECT COUNT(*) FROM firearm_possession_events counted
+		        WHERE counted.organization_id = states.organization_id AND counted.firearm_id = states.firearm_id),
+		       (SELECT latest.id FROM firearm_possession_events latest
+		        WHERE latest.organization_id = states.organization_id AND latest.firearm_id = states.firearm_id
+		        ORDER BY latest.recorded_at DESC, latest.id DESC LIMIT 1)
 		FROM firearm_possession_states states
-		JOIN firearm_possession_events events ON events.id = states.last_event_id
-	`)
+		JOIN firearm_possession_events events
+		  ON events.organization_id = states.organization_id AND events.id = states.last_event_id
+		WHERE states.organization_id = ?
+	`, service.store.OrganizationID())
 	if err != nil {
 		return 0, fmt.Errorf("read possession projections: %w", err)
 	}
@@ -289,12 +298,15 @@ func (service *Service) applyPossessionChange(ctx context.Context, input ChangeP
 	if err != nil {
 		return PossessionState{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return PossessionState{}, fmt.Errorf("begin possession change: %w", err)
 	}
 	defer tx.Rollback()
-	current, err := loadPossessionState(ctx, tx, normalized.RecordID)
+	if err := lockPossessionState(ctx, tx, service.store.OrganizationID(), normalized.RecordID); err != nil {
+		return PossessionState{}, err
+	}
+	current, err := loadPossessionState(ctx, tx, service.store.OrganizationID(), normalized.RecordID)
 	if err != nil {
 		return PossessionState{}, err
 	}
@@ -305,7 +317,7 @@ func (service *Service) applyPossessionChange(ctx context.Context, input ChangeP
 		return PossessionState{}, ErrAlreadyDisposed
 	}
 	if correctsEventID != "" {
-		if exists, err := rowExists(ctx, tx, `SELECT 1 FROM firearm_possession_events WHERE id = ? AND firearm_id = ?`, correctsEventID, normalized.RecordID); err != nil {
+		if exists, err := rowExists(ctx, tx, `SELECT 1 FROM firearm_possession_events WHERE organization_id = ? AND id = ? AND firearm_id = ?`, service.store.OrganizationID(), correctsEventID, normalized.RecordID); err != nil {
 			return PossessionState{}, err
 		} else if !exists {
 			return PossessionState{}, ErrPossessionNotFound
@@ -322,20 +334,20 @@ func (service *Service) applyPossessionChange(ctx context.Context, input ChangeP
 
 	var fromLocation, toLocation StorageLocation
 	if current.LocationID != "" {
-		fromLocation, err = loadLocation(ctx, tx, current.LocationID, false)
+		fromLocation, err = loadLocation(ctx, tx, service.store.OrganizationID(), current.LocationID, false)
 		if err != nil {
 			return PossessionState{}, err
 		}
 	}
 	if normalized.LocationID != "" {
-		toLocation, err = loadLocation(ctx, tx, normalized.LocationID, true)
+		toLocation, err = loadLocation(ctx, tx, service.store.OrganizationID(), normalized.LocationID, true)
 		if err != nil {
 			return PossessionState{}, err
 		}
 	}
 	var custodian Contact
 	if normalized.CustodianContactID != "" {
-		custodian, err = loadContact(ctx, tx, normalized.CustodianContactID)
+		custodian, err = loadContact(ctx, tx, service.store.OrganizationID(), normalized.CustodianContactID)
 		if err != nil {
 			return PossessionState{}, err
 		}
@@ -357,16 +369,16 @@ func (service *Service) applyPossessionChange(ctx context.Context, input ChangeP
 	if err != nil {
 		return PossessionState{}, err
 	}
-	if err := insertPossessionEvent(ctx, tx, event); err != nil {
+	if err := insertPossessionEvent(ctx, tx, service.store.OrganizationID(), event); err != nil {
 		return PossessionState{}, err
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE firearm_possession_states
 		SET status = ?, current_location_id = NULLIF(?, ''), current_custodian_contact_id = NULLIF(?, ''),
 		    last_event_id = ?, effective_at = ?, version = version + 1, updated_at = ?
-		WHERE firearm_id = ? AND version = ?
+		WHERE organization_id = ? AND firearm_id = ? AND version = ?
 	`, normalized.Status, normalized.LocationID, normalized.CustodianContactID, event.ID,
-		event.EffectiveAt, event.RecordedAt, normalized.RecordID, normalized.ExpectedVersion)
+		event.EffectiveAt, event.RecordedAt, service.store.OrganizationID(), normalized.RecordID, normalized.ExpectedVersion)
 	if err != nil {
 		return PossessionState{}, fmt.Errorf("advance possession state: %w", err)
 	}
@@ -392,7 +404,7 @@ func (service *Service) initializePossession(ctx context.Context, tx *sql.Tx, re
 	var location StorageLocation
 	var err error
 	if locationID != "" {
-		location, err = loadLocation(ctx, tx, locationID, true)
+		location, err = loadLocation(ctx, tx, service.store.OrganizationID(), locationID, true)
 		if err != nil {
 			return PossessionEvent{}, err
 		}
@@ -405,14 +417,14 @@ func (service *Service) initializePossession(ctx context.Context, tx *sql.Tx, re
 	if err != nil {
 		return PossessionEvent{}, err
 	}
-	if err := insertPossessionEvent(ctx, tx, event); err != nil {
+	if err := insertPossessionEvent(ctx, tx, service.store.OrganizationID(), event); err != nil {
 		return PossessionEvent{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO firearm_possession_states (
-			firearm_id, status, current_location_id, last_event_id, effective_at, version, updated_at
-		) VALUES (?, ?, NULLIF(?, ''), ?, ?, 1, ?)
-	`, recordID, status, locationID, event.ID, event.EffectiveAt, event.RecordedAt); err != nil {
+			organization_id, firearm_id, status, current_location_id, last_event_id, effective_at, version, updated_at
+		) VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, 1, ?)
+	`, service.store.OrganizationID(), recordID, status, locationID, event.ID, event.EffectiveAt, event.RecordedAt); err != nil {
 		return PossessionEvent{}, fmt.Errorf("initialize firearm possession state: %w", err)
 	}
 	return event, nil
@@ -422,12 +434,12 @@ func (service *Service) linkDispositionPossession(ctx context.Context, tx *sql.T
 	var fromLocation StorageLocation
 	var err error
 	if current.LocationID != "" {
-		fromLocation, err = loadLocation(ctx, tx, current.LocationID, false)
+		fromLocation, err = loadLocation(ctx, tx, service.store.OrganizationID(), current.LocationID, false)
 		if err != nil {
 			return PossessionEvent{}, err
 		}
 	}
-	custodian, err := loadContact(ctx, tx, contactID)
+	custodian, err := loadContact(ctx, tx, service.store.OrganizationID(), contactID)
 	if err != nil {
 		return PossessionEvent{}, err
 	}
@@ -439,15 +451,15 @@ func (service *Service) linkDispositionPossession(ctx context.Context, tx *sql.T
 	if err != nil {
 		return PossessionEvent{}, err
 	}
-	if err := insertPossessionEvent(ctx, tx, event); err != nil {
+	if err := insertPossessionEvent(ctx, tx, service.store.OrganizationID(), event); err != nil {
 		return PossessionEvent{}, err
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE firearm_possession_states
 		SET status = 'disposed', current_location_id = NULL, current_custodian_contact_id = NULL,
 		    last_event_id = ?, effective_at = ?, version = version + 1, updated_at = ?
-		WHERE firearm_id = ? AND version = ?
-	`, event.ID, event.EffectiveAt, event.RecordedAt, current.FirearmID, current.Version)
+		WHERE organization_id = ? AND firearm_id = ? AND version = ?
+	`, event.ID, event.EffectiveAt, event.RecordedAt, service.store.OrganizationID(), current.FirearmID, current.Version)
 	if err != nil {
 		return PossessionEvent{}, fmt.Errorf("link disposition possession state: %w", err)
 	}
@@ -510,7 +522,7 @@ type possessionQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func loadPossessionState(ctx context.Context, queryer possessionQueryer, recordID string) (PossessionState, error) {
+func loadPossessionState(ctx context.Context, queryer possessionQueryer, organizationID, recordID string) (PossessionState, error) {
 	var state PossessionState
 	err := queryer.QueryRowContext(ctx, `
 		SELECT states.firearm_id, records.status, states.status,
@@ -518,11 +530,14 @@ func loadPossessionState(ctx context.Context, queryer possessionQueryer, recordI
 		       COALESCE(states.current_custodian_contact_id, ''), COALESCE(contacts.display_name, ''),
 		       states.last_event_id, states.effective_at, states.version, states.updated_at
 		FROM firearm_possession_states states
-		JOIN firearm_records records ON records.id = states.firearm_id
-		LEFT JOIN storage_locations locations ON locations.id = states.current_location_id
-		LEFT JOIN contacts ON contacts.id = states.current_custodian_contact_id
-		WHERE states.firearm_id = ?
-	`, recordID).Scan(
+		JOIN firearm_records records
+		  ON records.organization_id = states.organization_id AND records.id = states.firearm_id
+		LEFT JOIN storage_locations locations
+		  ON locations.organization_id = states.organization_id AND locations.id = states.current_location_id
+		LEFT JOIN contacts
+		  ON contacts.organization_id = states.organization_id AND contacts.id = states.current_custodian_contact_id
+		WHERE states.organization_id = ? AND states.firearm_id = ?
+	`, organizationID, recordID).Scan(
 		&state.FirearmID, &state.RegulatoryStatus, &state.Status,
 		&state.LocationID, &state.LocationPath, &state.CustodianContactID, &state.CustodianName,
 		&state.LastEventID, &state.EffectiveAt, &state.Version, &state.UpdatedAt,
@@ -534,7 +549,7 @@ func loadPossessionState(ctx context.Context, queryer possessionQueryer, recordI
 		return PossessionState{}, fmt.Errorf("load firearm possession state: %w", err)
 	}
 	if state.LocationID != "" {
-		location, err := loadLocation(ctx, queryer, state.LocationID, false)
+		location, err := loadLocation(ctx, queryer, organizationID, state.LocationID, false)
 		if err != nil {
 			return PossessionState{}, err
 		}
@@ -543,7 +558,7 @@ func loadPossessionState(ctx context.Context, queryer possessionQueryer, recordI
 	return state, nil
 }
 
-func loadLocation(ctx context.Context, queryer possessionQueryer, locationID string, requireActive bool) (StorageLocation, error) {
+func loadLocation(ctx context.Context, queryer possessionQueryer, organizationID, locationID string, requireActive bool) (StorageLocation, error) {
 	activeClause := ""
 	if requireActive {
 		activeClause = " AND active = 1"
@@ -554,7 +569,7 @@ func loadLocation(ctx context.Context, queryer possessionQueryer, locationID str
 		       COALESCE(address_line1, ''), COALESCE(address_line2, ''), COALESCE(city, ''),
 		       COALESCE(state_code, ''), COALESCE(postal_code, ''), COALESCE(country_code, ''),
 		       COALESCE(license_id, ''), COALESCE(contact_id, ''), active, created_at, updated_at
-		FROM storage_locations WHERE id = ?`+activeClause, locationID).Scan(
+		FROM storage_locations WHERE organization_id = ? AND id = ?`+activeClause, organizationID, locationID).Scan(
 		&location.ID, &location.ParentID, &location.Name, &location.Kind,
 		&location.AddressLine1, &location.AddressLine2, &location.City, &location.StateCode,
 		&location.PostalCode, &location.CountryCode, &location.LicenseID, &location.ContactID,
@@ -570,7 +585,11 @@ func loadLocation(ctx context.Context, queryer possessionQueryer, locationID str
 	parentID := location.ParentID
 	for depth := 1; parentID != "" && depth < 6; depth++ {
 		var parentName, nextParentID string
-		if err := queryer.QueryRowContext(ctx, `SELECT name, COALESCE(parent_id, '') FROM storage_locations WHERE id = ?`, parentID).Scan(&parentName, &nextParentID); err != nil {
+		if err := queryer.QueryRowContext(ctx, `
+			SELECT name, COALESCE(parent_id, '')
+			FROM storage_locations
+			WHERE organization_id = ? AND id = ?
+		`, organizationID, parentID).Scan(&parentName, &nextParentID); err != nil {
 			return StorageLocation{}, fmt.Errorf("load parent storage location: %w", err)
 		}
 		parts = append([]string{parentName}, parts...)
@@ -580,13 +599,13 @@ func loadLocation(ctx context.Context, queryer possessionQueryer, locationID str
 	return location, nil
 }
 
-func loadContact(ctx context.Context, queryer possessionQueryer, contactID string) (Contact, error) {
+func loadContact(ctx context.Context, queryer possessionQueryer, organizationID, contactID string) (Contact, error) {
 	var contact Contact
 	err := queryer.QueryRowContext(ctx, `
 		SELECT id, contact_type, display_name, COALESCE(ffl_number, ''), COALESCE(ffl_expiration_date, ''),
 		       address_line1, COALESCE(address_line2, ''), city, state_code, postal_code, country_code, created_at
-		FROM contacts WHERE id = ?
-	`, contactID).Scan(
+		FROM contacts WHERE organization_id = ? AND id = ?
+	`, organizationID, contactID).Scan(
 		&contact.ID, &contact.ContactType, &contact.DisplayName, &contact.FFLNumber,
 		&contact.FFLExpirationDate, &contact.AddressLine1, &contact.AddressLine2,
 		&contact.City, &contact.StateCode, &contact.PostalCode, &contact.CountryCode, &contact.CreatedAt,
@@ -648,17 +667,17 @@ func (service *Service) newPossessionEvent(input possessionEventInput) (Possessi
 	return event, nil
 }
 
-func insertPossessionEvent(ctx context.Context, tx *sql.Tx, event PossessionEvent) error {
+func insertPossessionEvent(ctx context.Context, tx *sql.Tx, organizationID string, event PossessionEvent) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO firearm_possession_events (
-			id, firearm_id, event_type, from_status, to_status, from_location_id, to_location_id,
+			organization_id, id, firearm_id, event_type, from_status, to_status, from_location_id, to_location_id,
 			custodian_contact_id, effective_at, recorded_at, performed_by_user_id, notes, corrects_event_id,
 			party_name, party_address_line1, party_address_line2, party_city, party_state_code,
 			party_postal_code, party_country_code, party_ffl_number,
 			from_location_snapshot, to_location_snapshot, content_sha256
-		) VALUES (?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''),
+		) VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''),
 		          NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?)
-	`, event.ID, event.FirearmID, event.EventType, event.FromStatus, event.ToStatus,
+	`, organizationID, event.ID, event.FirearmID, event.EventType, event.FromStatus, event.ToStatus,
 		event.FromLocationID, event.ToLocationID, event.CustodianContactID,
 		event.EffectiveAt, event.RecordedAt, event.PerformedByUserID, event.Notes, event.CorrectsEventID,
 		event.PartyName, event.PartyAddressLine1, event.PartyAddressLine2, event.PartyCity,
@@ -777,14 +796,14 @@ func equalDigest(first, second []byte) bool {
 }
 
 const possessionEventSelect = `
-	SELECT id, firearm_id, event_type, COALESCE(from_status, ''), to_status,
-	       COALESCE(from_location_id, ''), COALESCE(to_location_id, ''), COALESCE(custodian_contact_id, ''),
-	       effective_at, recorded_at, COALESCE(performed_by_user_id, ''), COALESCE(notes, ''),
-	       COALESCE(corrects_event_id, ''), COALESCE(party_name, ''), COALESCE(party_address_line1, ''),
-	       COALESCE(party_address_line2, ''), COALESCE(party_city, ''), COALESCE(party_state_code, ''),
-	       COALESCE(party_postal_code, ''), COALESCE(party_country_code, ''), COALESCE(party_ffl_number, ''),
-	       from_location_snapshot, to_location_snapshot, content_sha256
-	FROM firearm_possession_events
+	SELECT events.id, events.firearm_id, events.event_type, COALESCE(events.from_status, ''), events.to_status,
+	       COALESCE(events.from_location_id, ''), COALESCE(events.to_location_id, ''), COALESCE(events.custodian_contact_id, ''),
+	       events.effective_at, events.recorded_at, COALESCE(events.performed_by_user_id, ''), COALESCE(events.notes, ''),
+	       COALESCE(events.corrects_event_id, ''), COALESCE(events.party_name, ''), COALESCE(events.party_address_line1, ''),
+	       COALESCE(events.party_address_line2, ''), COALESCE(events.party_city, ''), COALESCE(events.party_state_code, ''),
+	       COALESCE(events.party_postal_code, ''), COALESCE(events.party_country_code, ''), COALESCE(events.party_ffl_number, ''),
+	       events.from_location_snapshot, events.to_location_snapshot, events.content_sha256
+	FROM firearm_possession_events events
 `
 
 func scanPossessionEvent(scanner recordScanner, event *PossessionEvent) error {
@@ -796,4 +815,20 @@ func scanPossessionEvent(scanner recordScanner, event *PossessionEvent) error {
 		&event.PartyCity, &event.PartyStateCode, &event.PartyPostalCode, &event.PartyCountryCode,
 		&event.PartyFFLNumber, &event.FromLocationSnapshot, &event.ToLocationSnapshot, &event.ContentSHA256,
 	)
+}
+
+func lockPossessionState(ctx context.Context, tx *sql.Tx, organizationID, recordID string) error {
+	var storedID string
+	err := tx.QueryRowContext(ctx, `
+		SELECT firearm_id FROM firearm_possession_states
+		WHERE organization_id = ? AND firearm_id = ?
+		FOR UPDATE
+	`, organizationID, recordID).Scan(&storedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPossessionNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock firearm possession state: %w", err)
+	}
+	return nil
 }

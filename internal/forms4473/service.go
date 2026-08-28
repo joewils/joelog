@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -217,7 +218,7 @@ func (service *Service) CreateDraft(ctx context.Context, input DraftInput) (Reco
 	if err != nil {
 		return Record{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin Form 4473 draft: %w", err)
 	}
@@ -225,13 +226,13 @@ func (service *Service) CreateDraft(ctx context.Context, input DraftInput) (Reco
 	if err := service.ensureDefinition(ctx, tx); err != nil {
 		return Record{}, err
 	}
-	if err := ensureFirearmsAvailable(ctx, tx, input.Firearms, ""); err != nil {
+	if err := service.ensureFirearmsAvailable(ctx, tx, input.Firearms, ""); err != nil {
 		return Record{}, err
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO form_4473_records (id, definition_version, transaction_number, created_by_user_id, retention_until)
-		VALUES (?, ?, NULLIF(?, ''), ?, ?)
-	`, formID.String(), CurrentDefinition.Version, input.TransactionNumber, service.actorID, retainedIndefinitely)
+		INSERT INTO form_4473_records (organization_id, id, definition_version, transaction_number, created_by_user_id, retention_until)
+		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?)
+	`, service.store.OrganizationID(), formID.String(), CurrentDefinition.Version, input.TransactionNumber, service.actorID, retainedIndefinitely)
 	if err != nil {
 		return Record{}, fmt.Errorf("create Form 4473 record: %w", err)
 	}
@@ -264,14 +265,14 @@ func (service *Service) SaveDraft(ctx context.Context, formID string, responses 
 	if len(firearms) == 0 {
 		return Record{}, fmt.Errorf("%w: select at least one firearm", ErrIncomplete)
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin Form 4473 save: %w", err)
 	}
 	defer tx.Rollback()
 	var currentVersion int
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE id = ?`, formID).Scan(&currentVersion, &status); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&currentVersion, &status); errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	} else if err != nil {
 		return Record{}, fmt.Errorf("load Form 4473 draft: %w", err)
@@ -279,7 +280,7 @@ func (service *Service) SaveDraft(ctx context.Context, formID string, responses 
 	if status != "draft" {
 		return Record{}, ErrInvalidState
 	}
-	if err := ensureFirearmsAvailable(ctx, tx, firearms, formID); err != nil {
+	if err := service.ensureFirearmsAvailable(ctx, tx, firearms, formID); err != nil {
 		return Record{}, err
 	}
 	nextVersion := currentVersion + 1
@@ -290,7 +291,7 @@ func (service *Service) SaveDraft(ctx context.Context, formID string, responses 
 	if err := service.insertVersion(ctx, tx, formID, nextVersion, "draft_saved", "", ciphertext, nonce, digest, firearms); err != nil {
 		return Record{}, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE form_4473_records SET current_version = ? WHERE id = ? AND current_version = ? AND status = 'draft'`, nextVersion, formID, currentVersion)
+	result, err := tx.ExecContext(ctx, `UPDATE form_4473_records SET current_version = ? WHERE organization_id = ? AND id = ? AND current_version = ? AND status = 'draft'`, nextVersion, service.store.OrganizationID(), formID, currentVersion)
 	if err != nil {
 		return Record{}, fmt.Errorf("advance Form 4473 version: %w", err)
 	}
@@ -326,14 +327,14 @@ func (service *Service) certify(ctx context.Context, formID, signerName, signerR
 	if len(signerName) < 2 || len(signerName) > 160 {
 		return errors.New("signer name must be between 2 and 160 characters")
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin Form 4473 certification: %w", err)
 	}
 	defer tx.Rollback()
 	var version int
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE id = ?`, formID).Scan(&version, &status); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&version, &status); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return fmt.Errorf("load Form 4473 certification: %w", err)
@@ -347,7 +348,7 @@ func (service *Service) certify(ctx context.Context, formID, signerName, signerR
 	}
 	if signerRole == "transferor" {
 		var nicsStatus string
-		if err := tx.QueryRowContext(ctx, `SELECT status FROM form_4473_nics_checks WHERE form_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, formID).Scan(&nicsStatus); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM form_4473_nics_checks WHERE organization_id = ? AND form_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, service.store.OrganizationID(), formID).Scan(&nicsStatus); errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: record a NICS result or exemption", ErrIncomplete)
 		} else if err != nil {
 			return fmt.Errorf("load Form 4473 NICS result: %w", err)
@@ -366,7 +367,7 @@ func (service *Service) certify(ctx context.Context, formID, signerName, signerR
 	if signerRole == "transferor" && strings.TrimSpace(responses.SectionD.TransferDate) == "" {
 		return fmt.Errorf("%w: Section D transfer date is required", ErrIncomplete)
 	}
-	snapshotHash, err := snapshotDigest(ctx, tx, formID, version, responseHash)
+	snapshotHash, err := service.snapshotDigest(ctx, tx, formID, version, responseHash)
 	if err != nil {
 		return err
 	}
@@ -377,14 +378,14 @@ func (service *Service) certify(ctx context.Context, formID, signerName, signerR
 	}
 	now := service.now().UTC().Format(time.RFC3339Nano)
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO form_4473_signatures (id, form_id, form_version, signer_role, signer_name_ciphertext, signer_name_nonce, attestation, signed_content_sha256, signed_by_user_id, signed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, signatureID.String(), formID, version, signerRole, ciphertext, nonce, attestation, snapshotHash, service.actorID, now)
+		INSERT INTO form_4473_signatures (organization_id, id, form_id, form_version, signer_role, signer_name_ciphertext, signer_name_nonce, attestation, signed_content_sha256, signed_by_user_id, signed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, service.store.OrganizationID(), signatureID.String(), formID, version, signerRole, ciphertext, nonce, attestation, snapshotHash, service.actorID, now)
 	if err != nil {
 		return fmt.Errorf("record Form 4473 certification: %w", err)
 	}
-	query := `UPDATE form_4473_records SET status = ?, ` + timestampColumn + ` = ? WHERE id = ? AND status = ? AND current_version = ?`
-	result, err := tx.ExecContext(ctx, query, nextStatus, now, formID, expectedStatus, version)
+	query := `UPDATE form_4473_records SET status = ?, ` + timestampColumn + ` = ? WHERE organization_id = ? AND id = ? AND status = ? AND current_version = ?`
+	result, err := tx.ExecContext(ctx, query, nextStatus, now, service.store.OrganizationID(), formID, expectedStatus, version)
 	if err != nil {
 		return fmt.Errorf("advance Form 4473 certification: %w", err)
 	}
@@ -424,13 +425,13 @@ func (service *Service) RecordNICS(ctx context.Context, formID string, input NIC
 		return NICSCheck{}, errors.New("NICS exemption reason is required")
 	}
 	id, _ := uuid.NewV7()
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return NICSCheck{}, fmt.Errorf("begin NICS event: %w", err)
 	}
 	defer tx.Rollback()
 	var formStatus string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM form_4473_records WHERE id = ?`, formID).Scan(&formStatus); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&formStatus); errors.Is(err, sql.ErrNoRows) {
 		return NICSCheck{}, ErrNotFound
 	} else if err != nil {
 		return NICSCheck{}, err
@@ -439,13 +440,15 @@ func (service *Service) RecordNICS(ctx context.Context, formID string, input NIC
 		return NICSCheck{}, ErrInvalidState
 	}
 	nics := NICSCheck{ID: id.String(), Status: input.Status, TransactionNumber: strings.TrimSpace(input.TransactionNumber), ContactedAt: input.ContactedAt, ResponseAt: input.ResponseAt, TransferAllowedAt: input.TransferAllowedAt, AdditionalDelayReceivedAt: input.AdditionalDelayReceivedAt, Under21NoResponse: input.Under21NoResponse, ExceptionReason: strings.TrimSpace(input.ExceptionReason)}
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO form_4473_nics_checks (id, form_id, status, transaction_number, contacted_at, response_at, transfer_allowed_at, additional_delay_received_at, under_21_no_response, exception_reason, recorded_by_user_id)
-		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?)
-		RETURNING created_at
-	`, nics.ID, formID, nics.Status, nics.TransactionNumber, nics.ContactedAt, nics.ResponseAt, nics.TransferAllowedAt, nics.AdditionalDelayReceivedAt, boolInt(nics.Under21NoResponse), nics.ExceptionReason, service.actorID).Scan(&nics.CreatedAt)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO form_4473_nics_checks (organization_id, id, form_id, status, transaction_number, contacted_at, response_at, transfer_allowed_at, additional_delay_received_at, under_21_no_response, exception_reason, recorded_by_user_id)
+		VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?)
+	`, service.store.OrganizationID(), nics.ID, formID, nics.Status, nics.TransactionNumber, nics.ContactedAt, nics.ResponseAt, nics.TransferAllowedAt, nics.AdditionalDelayReceivedAt, boolInt(nics.Under21NoResponse), nics.ExceptionReason, service.actorID)
 	if err != nil {
 		return NICSCheck{}, fmt.Errorf("record NICS event: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT created_at FROM form_4473_nics_checks WHERE organization_id = ? AND id = ?`, service.store.OrganizationID(), nics.ID).Scan(&nics.CreatedAt); err != nil {
+		return NICSCheck{}, fmt.Errorf("load NICS event creation time: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "form_4473.nics_recorded", formID, map[string]any{"status": nics.Status, "event_id": nics.ID}); err != nil {
 		return NICSCheck{}, err
@@ -474,14 +477,14 @@ func (service *Service) Correct(ctx context.Context, formID string, input Correc
 	if len(input.Firearms) == 0 {
 		return Record{}, fmt.Errorf("%w: select at least one firearm", ErrIncomplete)
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin Form 4473 correction: %w", err)
 	}
 	defer tx.Rollback()
 	var version int
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE id = ?`, formID).Scan(&version, &status); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&version, &status); errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	} else if err != nil {
 		return Record{}, err
@@ -489,7 +492,7 @@ func (service *Service) Correct(ctx context.Context, formID string, input Correc
 	if status != "finalized" {
 		return Record{}, ErrInvalidState
 	}
-	if err := ensureFirearmsAvailable(ctx, tx, input.Firearms, formID); err != nil {
+	if err := service.ensureFirearmsAvailable(ctx, tx, input.Firearms, formID); err != nil {
 		return Record{}, err
 	}
 	nextVersion := version + 1
@@ -500,7 +503,7 @@ func (service *Service) Correct(ctx context.Context, formID string, input Correc
 	if err := service.insertVersion(ctx, tx, formID, nextVersion, "correction", input.Reason, ciphertext, nonce, digest, input.Firearms); err != nil {
 		return Record{}, err
 	}
-	snapshotHash, err := snapshotDigest(ctx, tx, formID, nextVersion, digest)
+	snapshotHash, err := service.snapshotDigest(ctx, tx, formID, nextVersion, digest)
 	if err != nil {
 		return Record{}, err
 	}
@@ -510,13 +513,13 @@ func (service *Service) Correct(ctx context.Context, formID string, input Correc
 		return Record{}, err
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO form_4473_signatures (id, form_id, form_version, signer_role, signer_name_ciphertext, signer_name_nonce, attestation, signed_content_sha256, signed_by_user_id, signed_at)
-		VALUES (?, ?, ?, 'correction', ?, ?, ?, ?, ?, ?)
-	`, signatureID.String(), formID, nextVersion, signerCiphertext, signerNonce, CorrectionAttestation, snapshotHash, service.actorID, service.now().UTC().Format(time.RFC3339Nano))
+		INSERT INTO form_4473_signatures (organization_id, id, form_id, form_version, signer_role, signer_name_ciphertext, signer_name_nonce, attestation, signed_content_sha256, signed_by_user_id, signed_at)
+		VALUES (?, ?, ?, ?, 'correction', ?, ?, ?, ?, ?, ?)
+	`, service.store.OrganizationID(), signatureID.String(), formID, nextVersion, signerCiphertext, signerNonce, CorrectionAttestation, snapshotHash, service.actorID, service.now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return Record{}, fmt.Errorf("sign Form 4473 correction: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE form_4473_records SET current_version = ? WHERE id = ? AND current_version = ? AND status = 'finalized'`, nextVersion, formID, version)
+	result, err := tx.ExecContext(ctx, `UPDATE form_4473_records SET current_version = ? WHERE organization_id = ? AND id = ? AND current_version = ? AND status = 'finalized'`, nextVersion, service.store.OrganizationID(), formID, version)
 	if err != nil {
 		return Record{}, fmt.Errorf("advance Form 4473 correction: %w", err)
 	}
@@ -544,13 +547,19 @@ func (service *Service) Void(ctx context.Context, formID, reason string) error {
 	if len(reason) < 3 || len(reason) > 500 {
 		return errors.New("void reason must be between 3 and 500 characters")
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&status); errors.Is(err, sql.ErrNoRows) || status == "voided" {
+		return ErrNotFound
+	} else if err != nil {
+		return fmt.Errorf("load Form 4473 for void: %w", err)
+	}
 	now := service.now().UTC().Format(time.RFC3339Nano)
-	result, err := tx.ExecContext(ctx, `UPDATE form_4473_records SET status = 'voided', voided_at = ? WHERE id = ? AND status != 'voided'`, now, formID)
+	result, err := tx.ExecContext(ctx, `UPDATE form_4473_records SET status = 'voided', voided_at = ? WHERE organization_id = ? AND id = ? AND status = ?`, now, service.store.OrganizationID(), formID, status)
 	if err != nil {
 		return fmt.Errorf("void Form 4473: %w", err)
 	}
@@ -578,7 +587,7 @@ func (service *Service) LinkDocument(ctx context.Context, formID, documentID str
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -587,15 +596,15 @@ func (service *Service) LinkDocument(ctx context.Context, formID, documentID str
 	err = tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM form_4473_records r
-			JOIN form_4473_firearms f ON f.form_id = r.id AND f.form_version = r.current_version
-			JOIN documents d ON d.id = ? AND d.firearm_id = f.firearm_id AND d.deleted_at IS NULL
-			WHERE r.id = ?
+			JOIN form_4473_firearms f ON f.organization_id = r.organization_id AND f.form_id = r.id AND f.form_version = r.current_version
+			JOIN documents d ON d.organization_id = f.organization_id AND d.id = ? AND d.firearm_id = f.firearm_id AND d.deleted_at IS NULL
+			WHERE r.organization_id = ? AND r.id = ?
 		)
-	`, documentID, formID).Scan(&eligible)
+	`, documentID, service.store.OrganizationID(), formID).Scan(&eligible)
 	if err != nil || eligible != 1 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO form_4473_document_links (form_id, document_id, linked_by_user_id) VALUES (?, ?, ?)`, formID, documentID, service.actorID); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO form_4473_document_links (organization_id, form_id, document_id, linked_by_user_id) VALUES (?, ?, ?, ?)`, service.store.OrganizationID(), formID, documentID, service.actorID); err != nil {
 		return fmt.Errorf("link Form 4473 document: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "form_4473.document_linked", formID, map[string]any{"document_id": documentID}); err != nil {
@@ -615,12 +624,12 @@ func (service *Service) AvailableDocuments(ctx context.Context, formID string) (
 	rows, err := service.store.DB().QueryContext(ctx, `
 		SELECT d.id, d.original_filename, d.content_type, d.content_sha256, d.created_at
 		FROM form_4473_records r
-		JOIN form_4473_firearms f ON f.form_id = r.id AND f.form_version = r.current_version
-		JOIN documents d ON d.firearm_id = f.firearm_id AND d.deleted_at IS NULL
-		LEFT JOIN form_4473_document_links l ON l.form_id = r.id AND l.document_id = d.id
-		WHERE r.id = ? AND l.document_id IS NULL
+		JOIN form_4473_firearms f ON f.organization_id = r.organization_id AND f.form_id = r.id AND f.form_version = r.current_version
+		JOIN documents d ON d.organization_id = f.organization_id AND d.firearm_id = f.firearm_id AND d.deleted_at IS NULL
+		LEFT JOIN form_4473_document_links l ON l.organization_id = r.organization_id AND l.form_id = r.id AND l.document_id = d.id
+		WHERE r.organization_id = ? AND r.id = ? AND l.document_id IS NULL
 		ORDER BY d.created_at DESC, d.id DESC
-	`, formID)
+	`, service.store.OrganizationID(), formID)
 	if err != nil {
 		return nil, fmt.Errorf("list available Form 4473 documents: %w", err)
 	}
@@ -651,8 +660,10 @@ func (service *Service) Get(ctx context.Context, formID string) (Record, error) 
 		SELECT r.id, r.definition_version, d.approval_status, r.status, r.current_version,
 		       COALESCE(r.transaction_number, ''), r.created_by_user_id, r.created_at,
 		       COALESCE(r.transferee_certified_at, ''), COALESCE(r.finalized_at, ''), COALESCE(r.voided_at, ''), r.retention_until
-		FROM form_4473_records r JOIN form_4473_definitions d ON d.version = r.definition_version WHERE r.id = ?
-	`, formID).Scan(&record.ID, &record.DefinitionVersion, &record.DefinitionStatus, &record.Status, &record.CurrentVersion, &record.TransactionNumber, &record.CreatedBy, &record.CreatedAt, &record.TransfereeCertifiedAt, &record.FinalizedAt, &record.VoidedAt, &record.RetentionUntil)
+		FROM form_4473_records r
+		JOIN form_4473_definitions d ON d.organization_id = r.organization_id AND d.version = r.definition_version
+		WHERE r.organization_id = ? AND r.id = ?
+	`, service.store.OrganizationID(), formID).Scan(&record.ID, &record.DefinitionVersion, &record.DefinitionStatus, &record.Status, &record.CurrentVersion, &record.TransactionNumber, &record.CreatedBy, &record.CreatedAt, &record.TransfereeCertifiedAt, &record.FinalizedAt, &record.VoidedAt, &record.RetentionUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	}
@@ -665,16 +676,16 @@ func (service *Service) Get(ctx context.Context, formID string) (Record, error) 
 	}
 	record.Responses = responses
 	record.ResponseSHA256 = hex.EncodeToString(digest)
-	if record.Firearms, err = readFirearms(ctx, service.store.DB(), formID, record.CurrentVersion); err != nil {
+	if record.Firearms, err = readFirearms(ctx, service.store.DB(), service.store.OrganizationID(), formID, record.CurrentVersion); err != nil {
 		return Record{}, err
 	}
 	if record.Signatures, err = service.readSignatures(ctx, formID); err != nil {
 		return Record{}, err
 	}
-	if record.NICSChecks, err = readNICS(ctx, service.store.DB(), formID); err != nil {
+	if record.NICSChecks, err = readNICS(ctx, service.store.DB(), service.store.OrganizationID(), formID); err != nil {
 		return Record{}, err
 	}
-	if record.Documents, err = readDocuments(ctx, service.store.DB(), formID); err != nil {
+	if record.Documents, err = readDocuments(ctx, service.store.DB(), service.store.OrganizationID(), formID); err != nil {
 		return Record{}, err
 	}
 	return record, nil
@@ -688,9 +699,11 @@ func (service *Service) List(ctx context.Context) ([]Record, error) {
 		SELECT r.id, r.definition_version, d.approval_status, r.status, r.current_version,
 		       COALESCE(r.transaction_number, ''), r.created_by_user_id, r.created_at,
 		       COALESCE(r.transferee_certified_at, ''), COALESCE(r.finalized_at, ''), COALESCE(r.voided_at, ''), r.retention_until
-		FROM form_4473_records r JOIN form_4473_definitions d ON d.version = r.definition_version
+		FROM form_4473_records r
+		JOIN form_4473_definitions d ON d.organization_id = r.organization_id AND d.version = r.definition_version
+		WHERE r.organization_id = ?
 		ORDER BY r.created_at DESC, r.id DESC
-	`)
+	`, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list Forms 4473: %w", err)
 	}
@@ -701,7 +714,7 @@ func (service *Service) List(ctx context.Context) ([]Record, error) {
 		if err := rows.Scan(&record.ID, &record.DefinitionVersion, &record.DefinitionStatus, &record.Status, &record.CurrentVersion, &record.TransactionNumber, &record.CreatedBy, &record.CreatedAt, &record.TransfereeCertifiedAt, &record.FinalizedAt, &record.VoidedAt, &record.RetentionUntil); err != nil {
 			return nil, err
 		}
-		record.Firearms, err = readFirearms(ctx, service.store.DB(), record.ID, record.CurrentVersion)
+		record.Firearms, err = readFirearms(ctx, service.store.DB(), service.store.OrganizationID(), record.ID, record.CurrentVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -722,15 +735,15 @@ func (service *Service) ensureDefinition(ctx context.Context, tx *sql.Tx) error 
 	}
 	digest := sha256.Sum256(content)
 	result, err := tx.ExecContext(ctx, `
-		INSERT OR IGNORE INTO form_4473_definitions (version, revision_date, approval_status, definition_json, definition_sha256, created_by_user_id)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, CurrentDefinition.Version, CurrentDefinition.RevisionDate, CurrentDefinition.ApprovalStatus, string(content), digest[:], service.actorID)
+		INSERT IGNORE INTO form_4473_definitions (organization_id, version, revision_date, approval_status, definition_json, definition_sha256, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, service.store.OrganizationID(), CurrentDefinition.Version, CurrentDefinition.RevisionDate, CurrentDefinition.ApprovalStatus, string(content), digest[:], service.actorID)
 	if err != nil {
 		return fmt.Errorf("register Form 4473 definition: %w", err)
 	}
 	if changed, _ := result.RowsAffected(); changed == 0 {
 		var stored []byte
-		if err := tx.QueryRowContext(ctx, `SELECT definition_sha256 FROM form_4473_definitions WHERE version = ?`, CurrentDefinition.Version).Scan(&stored); err != nil || !equalBytes(stored, digest[:]) {
+		if err := tx.QueryRowContext(ctx, `SELECT definition_sha256 FROM form_4473_definitions WHERE organization_id = ? AND version = ?`, service.store.OrganizationID(), CurrentDefinition.Version).Scan(&stored); err != nil || !equalBytes(stored, digest[:]) {
 			return errors.New("stored Form 4473 definition does not match the application definition")
 		}
 	}
@@ -739,9 +752,9 @@ func (service *Service) ensureDefinition(ctx context.Context, tx *sql.Tx) error 
 
 func (service *Service) insertVersion(ctx context.Context, tx *sql.Tx, formID string, version int, kind, reason string, ciphertext, nonce, digest []byte, selections []FirearmSelection) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO form_4473_versions (form_id, version, change_kind, correction_reason, response_ciphertext, response_nonce, response_sha256, created_by_user_id)
-		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)
-	`, formID, version, kind, reason, ciphertext, nonce, digest, service.actorID)
+		INSERT INTO form_4473_versions (organization_id, form_id, version, change_kind, correction_reason, response_ciphertext, response_nonce, response_sha256, created_by_user_id)
+		VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)
+	`, service.store.OrganizationID(), formID, version, kind, reason, ciphertext, nonce, digest, service.actorID)
 	if err != nil {
 		return fmt.Errorf("create Form 4473 version: %w", err)
 	}
@@ -757,39 +770,56 @@ func (service *Service) insertVersion(ctx context.Context, tx *sql.Tx, formID st
 		seen[firearmID] = true
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO form_4473_firearms (
-				form_id, form_version, position, firearm_id, firearm_version, manufacturer, importer,
+				organization_id, form_id, form_version, position, firearm_id, firearm_version, manufacturer, importer,
 				model, serial_number, firearm_type, caliber, privately_made
 			)
-			SELECT ?, ?, ?, r.id, r.current_version, v.manufacturer, v.importer, v.model,
+			SELECT ?, ?, ?, ?, r.id, r.current_version, v.manufacturer, v.importer, v.model,
 			       v.serial_number, v.firearm_type, v.caliber, ?
-			FROM firearm_records r JOIN firearm_record_versions v ON v.firearm_id = r.id AND v.version = r.current_version
-			WHERE r.id = ? AND r.status = 'on_hand'
-		`, formID, version, index+1, boolInt(selection.PrivatelyMade), firearmID)
+			FROM firearm_records r
+			JOIN firearm_record_versions v ON v.organization_id = r.organization_id AND v.firearm_id = r.id AND v.version = r.current_version
+			WHERE r.organization_id = ? AND r.id = ? AND r.status = 'on_hand'
+		`, service.store.OrganizationID(), formID, version, index+1, boolInt(selection.PrivatelyMade), service.store.OrganizationID(), firearmID)
 		if err != nil {
 			return fmt.Errorf("snapshot Form 4473 firearm: %w", err)
 		}
 	}
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM form_4473_firearms WHERE form_id = ? AND form_version = ?`, formID, version).Scan(&count); err != nil || count != len(selections) {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM form_4473_firearms WHERE organization_id = ? AND form_id = ? AND form_version = ?`, service.store.OrganizationID(), formID, version).Scan(&count); err != nil || count != len(selections) {
 		return fmt.Errorf("%w: one or more firearms are unavailable", ErrIncomplete)
 	}
 	return nil
 }
 
-func ensureFirearmsAvailable(ctx context.Context, tx *sql.Tx, selections []FirearmSelection, currentFormID string) error {
+func (service *Service) ensureFirearmsAvailable(ctx context.Context, tx *sql.Tx, selections []FirearmSelection, currentFormID string) error {
+	firearmIDs := make([]string, 0, len(selections))
+	seen := make(map[string]bool, len(selections))
 	for _, selection := range selections {
 		firearmID, err := canonicalUUID(selection.FirearmID, "firearm ID")
 		if err != nil {
 			return err
 		}
+		if seen[firearmID] {
+			return errors.New("Form 4473 cannot contain the same firearm twice")
+		}
+		seen[firearmID] = true
+		firearmIDs = append(firearmIDs, firearmID)
+	}
+	sort.Strings(firearmIDs)
+	for _, firearmID := range firearmIDs {
+		var firearmStatus string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM firearm_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), firearmID).Scan(&firearmStatus); errors.Is(err, sql.ErrNoRows) || firearmStatus != "on_hand" {
+			return fmt.Errorf("%w: one or more firearms are unavailable", ErrIncomplete)
+		} else if err != nil {
+			return err
+		}
 		var active int
-		err = tx.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM form_4473_records r
-				JOIN form_4473_firearms f ON f.form_id = r.id AND f.form_version = r.current_version
-				WHERE f.firearm_id = ? AND r.status IN ('draft', 'transferee_certified') AND r.id != ?
+				JOIN form_4473_firearms f ON f.organization_id = r.organization_id AND f.form_id = r.id AND f.form_version = r.current_version
+				WHERE r.organization_id = ? AND f.firearm_id = ? AND r.status IN ('draft', 'transferee_certified') AND r.id != ?
 			)
-		`, firearmID, currentFormID).Scan(&active)
+		`, service.store.OrganizationID(), firearmID, currentFormID).Scan(&active)
 		if err != nil {
 			return err
 		}
@@ -816,7 +846,7 @@ func (service *Service) encryptResponses(formID string, version int, responses R
 
 func (service *Service) readResponses(ctx context.Context, db queryer, formID string, version int) (Responses, []byte, error) {
 	var ciphertext, nonce, storedHash []byte
-	if err := db.QueryRowContext(ctx, `SELECT response_ciphertext, response_nonce, response_sha256 FROM form_4473_versions WHERE form_id = ? AND version = ?`, formID, version).Scan(&ciphertext, &nonce, &storedHash); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT response_ciphertext, response_nonce, response_sha256 FROM form_4473_versions WHERE organization_id = ? AND form_id = ? AND version = ?`, service.store.OrganizationID(), formID, version).Scan(&ciphertext, &nonce, &storedHash); err != nil {
 		return Responses{}, nil, fmt.Errorf("load Form 4473 responses: %w", err)
 	}
 	plaintext, err := service.aead.Open(nil, nonce, ciphertext, responseAAD(service.store.OrganizationID(), formID, version))
@@ -852,8 +882,8 @@ func (service *Service) encryptValue(formID string, version int, purpose, value 
 func (service *Service) readSignatures(ctx context.Context, formID string) ([]Signature, error) {
 	rows, err := service.store.DB().QueryContext(ctx, `
 		SELECT id, form_version, signer_role, signer_name_ciphertext, signer_name_nonce, attestation, signed_at
-		FROM form_4473_signatures WHERE form_id = ? ORDER BY signed_at, id
-	`, formID)
+		FROM form_4473_signatures WHERE organization_id = ? AND form_id = ? ORDER BY signed_at, id
+	`, service.store.OrganizationID(), formID)
 	if err != nil {
 		return nil, err
 	}
@@ -876,11 +906,11 @@ func (service *Service) readSignatures(ctx context.Context, formID string) ([]Si
 	return signatures, rows.Err()
 }
 
-func readFirearms(ctx context.Context, db queryer, formID string, version int) ([]Firearm, error) {
+func readFirearms(ctx context.Context, db queryer, organizationID, formID string, version int) ([]Firearm, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT position, firearm_id, firearm_version, manufacturer, COALESCE(importer, ''), model, serial_number, firearm_type, caliber, privately_made
-		FROM form_4473_firearms WHERE form_id = ? AND form_version = ? ORDER BY position
-	`, formID, version)
+		FROM form_4473_firearms WHERE organization_id = ? AND form_id = ? AND form_version = ? ORDER BY position
+	`, organizationID, formID, version)
 	if err != nil {
 		return nil, err
 	}
@@ -898,13 +928,13 @@ func readFirearms(ctx context.Context, db queryer, formID string, version int) (
 	return firearms, rows.Err()
 }
 
-func readNICS(ctx context.Context, db queryer, formID string) ([]NICSCheck, error) {
+func readNICS(ctx context.Context, db queryer, organizationID, formID string) ([]NICSCheck, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, status, COALESCE(transaction_number, ''), COALESCE(contacted_at, ''), COALESCE(response_at, ''),
 		       COALESCE(transfer_allowed_at, ''), COALESCE(additional_delay_received_at, ''), under_21_no_response,
 		       COALESCE(exception_reason, ''), created_at
-		FROM form_4473_nics_checks WHERE form_id = ? ORDER BY created_at, id
-	`, formID)
+		FROM form_4473_nics_checks WHERE organization_id = ? AND form_id = ? ORDER BY created_at, id
+	`, organizationID, formID)
 	if err != nil {
 		return nil, err
 	}
@@ -922,12 +952,13 @@ func readNICS(ctx context.Context, db queryer, formID string) ([]NICSCheck, erro
 	return checks, rows.Err()
 }
 
-func readDocuments(ctx context.Context, db queryer, formID string) ([]LinkedDocument, error) {
+func readDocuments(ctx context.Context, db queryer, organizationID, formID string) ([]LinkedDocument, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT d.id, d.original_filename, d.content_type, d.content_sha256, l.linked_at
-		FROM form_4473_document_links l JOIN documents d ON d.id = l.document_id
-		WHERE l.form_id = ? AND d.deleted_at IS NULL ORDER BY l.linked_at, d.id
-	`, formID)
+		FROM form_4473_document_links l
+		JOIN documents d ON d.organization_id = l.organization_id AND d.id = l.document_id
+		WHERE l.organization_id = ? AND l.form_id = ? AND d.deleted_at IS NULL ORDER BY l.linked_at, d.id
+	`, organizationID, formID)
 	if err != nil {
 		return nil, err
 	}
@@ -945,8 +976,8 @@ func readDocuments(ctx context.Context, db queryer, formID string) ([]LinkedDocu
 	return documents, rows.Err()
 }
 
-func snapshotDigest(ctx context.Context, tx *sql.Tx, formID string, version int, responseHash []byte) ([]byte, error) {
-	firearms, err := readFirearms(ctx, tx, formID, version)
+func (service *Service) snapshotDigest(ctx context.Context, tx *sql.Tx, formID string, version int, responseHash []byte) ([]byte, error) {
+	firearms, err := readFirearms(ctx, tx, service.store.OrganizationID(), formID, version)
 	if err != nil {
 		return nil, err
 	}
@@ -1056,5 +1087,5 @@ func equalBytes(first, second []byte) bool {
 }
 
 func (service *Service) appendAudit(ctx context.Context, tx *sql.Tx, action, formID string, payload any) error {
-	return auditlog.Append(ctx, tx, auditlog.Entry{ActorUserID: service.actorID, Action: action, SubjectType: "form_4473", SubjectID: formID, Payload: payload, OccurredAt: service.now()})
+	return auditlog.Append(ctx, tx, auditlog.Entry{OrganizationID: service.store.OrganizationID(), ActorUserID: service.actorID, Action: action, SubjectType: "form_4473", SubjectID: formID, Payload: payload, OccurredAt: service.now()})
 }

@@ -74,28 +74,27 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Organiza
 		Status:      "provisioning",
 		Role:        "owner",
 	}
+	now := formatDatabaseTime(time.Now())
+	organization.CreatedAt = now
+	organization.UpdatedAt = now
 
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Organization{}, fmt.Errorf("begin organization transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO organizations (id, slug, display_name, time_zone, status)
-		VALUES (?, ?, ?, ?, 'provisioning')
-		RETURNING created_at, updated_at
-	`, organization.ID, organization.Slug, organization.DisplayName, organization.TimeZone).Scan(
-		&organization.CreatedAt,
-		&organization.UpdatedAt,
-	)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO organizations (id, slug, display_name, time_zone, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'provisioning', ?, ?)
+	`, organization.ID, organization.Slug, organization.DisplayName, organization.TimeZone, organization.CreatedAt, organization.UpdatedAt)
 	if err != nil {
 		return Organization{}, fmt.Errorf("create organization: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO memberships (organization_id, user_id, role)
-		VALUES (?, ?, 'owner')
-	`, organization.ID, input.OwnerUserID); err != nil {
+		INSERT INTO memberships (organization_id, user_id, role, created_at, updated_at)
+		VALUES (?, ?, 'owner', ?, ?)
+	`, organization.ID, input.OwnerUserID, now, now); err != nil {
 		return Organization{}, fmt.Errorf("create owner membership: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -124,7 +123,7 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 		FROM organizations o
 		JOIN memberships m ON m.organization_id = o.id
 		WHERE m.user_id = ? AND o.status = 'active'
-		ORDER BY o.display_name COLLATE NOCASE, o.id
+		ORDER BY o.display_name COLLATE utf8mb4_unicode_ci, o.id
 	`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list user organizations: %w", err)
@@ -189,9 +188,9 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 func (service *Service) setStatus(ctx context.Context, organizationID, status string) error {
 	result, err := service.db.ExecContext(ctx, `
 		UPDATE organizations
-		SET status = ?, updated_at = CURRENT_TIMESTAMP
+		SET status = ?, updated_at = ?
 		WHERE id = ?
-	`, status, organizationID)
+	`, status, formatDatabaseTime(time.Now()), organizationID)
 	if err != nil {
 		return fmt.Errorf("set organization status: %w", err)
 	}
@@ -203,6 +202,10 @@ func (service *Service) setStatus(ctx context.Context, organizationID, status st
 		return errors.New("organization status update affected no rows")
 	}
 	return nil
+}
+
+func formatDatabaseTime(value time.Time) string {
+	return value.UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
 func normalizeSlug(value string) (string, error) {

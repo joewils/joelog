@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,7 +14,7 @@ import (
 
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
-	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 	"github.com/joewils/joeffl/internal/platform/malware"
 	"github.com/joewils/joeffl/internal/platform/storage"
 	"github.com/pquerna/otp/totp"
@@ -594,15 +593,7 @@ func TestOrganizationOwnerCannotManageAnotherOrganization(t *testing.T) {
 
 func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 	t.Helper()
-	manager, err := platformdb.Open(context.Background(), platformdb.Options{
-		DataDir:          filepath.Join(t.TempDir(), "data"),
-		MaxTenantHandles: 4,
-		BusyTimeout:      time.Second,
-	})
-	if err != nil {
-		t.Fatalf("open database manager: %v", err)
-	}
-	t.Cleanup(func() { _ = manager.Close() })
+	manager := dbtest.OpenMariaDB(t)
 	authService, err := identity.NewAuthService(manager.Control())
 	if err != nil {
 		t.Fatalf("create auth service: %v", err)

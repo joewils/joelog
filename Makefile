@@ -1,4 +1,4 @@
-.PHONY: accessibility assets build check dev lint security setup test
+.PHONY: accessibility assets build check dev lint mariadb-spike mariadb-test security setup test
 
 GO_LINK_FLAGS :=
 CODE_SIGN := true
@@ -24,19 +24,25 @@ build: assets
 	$(CODE_SIGN) bin/joeffl-admin
 
 dev: assets
-	go run $(GO_LINK_FLAGS) ./cmd/server
+	sh scripts/mariadb-spike.sh -- go run $(GO_LINK_FLAGS) ./cmd/server
 
 test:
-	go test $(GO_LINK_FLAGS) ./...
+	sh scripts/mariadb-spike.sh ./...
 
 lint:
 	go vet ./...
+
+mariadb-spike:
+	sh scripts/mariadb-spike.sh
+
+mariadb-test:
+	sh scripts/mariadb-spike.sh ./...
 
 security:
 	npm audit --audit-level=high
 	govulncheck ./...
 
 accessibility: build
-	npm run test:a11y
+	sh scripts/mariadb-spike.sh -- npm run test:a11y
 
 check: assets lint test

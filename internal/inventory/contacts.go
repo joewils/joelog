@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -65,25 +66,29 @@ func (service *Service) CreateContact(ctx context.Context, input ContactInput) (
 		City: normalized.City, StateCode: normalized.StateCode, PostalCode: normalized.PostalCode,
 		CountryCode: normalized.CountryCode,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Contact{}, fmt.Errorf("begin contact creation: %w", err)
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO contacts (
-			id, contact_type, display_name, ffl_number, ffl_expiration_date,
+			organization_id, id, contact_type, display_name, ffl_number, ffl_expiration_date,
 			address_line1, address_line2, city, state_code, postal_code, country_code, created_by_user_id
-		) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?)
-		RETURNING created_at
-	`, contact.ID, contact.ContactType, contact.DisplayName, contact.FFLNumber, contact.FFLExpirationDate,
+		) VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?)
+	`, service.store.OrganizationID(), contact.ID, contact.ContactType, contact.DisplayName, contact.FFLNumber, contact.FFLExpirationDate,
 		contact.AddressLine1, contact.AddressLine2, contact.City, contact.StateCode, contact.PostalCode,
-		contact.CountryCode, service.actorID).Scan(&contact.CreatedAt)
+		contact.CountryCode, service.actorID)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isDuplicateError(err) {
 			return Contact{}, ErrDuplicate
 		}
 		return Contact{}, fmt.Errorf("create contact: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM contacts WHERE organization_id = ? AND id = ?
+	`, service.store.OrganizationID(), contact.ID).Scan(&contact.CreatedAt); err != nil {
+		return Contact{}, fmt.Errorf("read created contact: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "contact.created", "contact", contact.ID, map[string]any{
 		"contact_type": contact.ContactType,
@@ -104,8 +109,9 @@ func (service *Service) ListContacts(ctx context.Context) ([]Contact, error) {
 		SELECT id, contact_type, display_name, COALESCE(ffl_number, ''), COALESCE(ffl_expiration_date, ''),
 		       address_line1, COALESCE(address_line2, ''), city, state_code, postal_code, country_code, created_at
 		FROM contacts
-		ORDER BY display_name COLLATE NOCASE, id
-	`)
+		WHERE organization_id = ?
+		ORDER BY display_name COLLATE utf8mb4_unicode_ci, id
+	`, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list contacts: %w", err)
 	}

@@ -2,13 +2,12 @@ package reports
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
 const (
@@ -19,6 +18,7 @@ const (
 )
 
 type reportsFixture struct {
+	manager *platformdb.MariaDBManager
 	store   *platformdb.TenantStore
 	service *Service
 	book    inventory.BoundBook
@@ -70,22 +70,15 @@ func newReportsFixture(t *testing.T, recordCount int) reportsFixture {
 		records = append(records, record)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return reportsFixture{store: store, service: service, book: book, contact: contact, records: records}
+	return reportsFixture{manager: manager, store: store, service: service, book: book, contact: contact, records: records}
 }
 
-func reportsTestManager(t *testing.T) *platformdb.Manager {
+func reportsTestManager(t *testing.T) *platformdb.MariaDBManager {
 	t.Helper()
-	manager, err := platformdb.Open(context.Background(), platformdb.Options{
-		DataDir: filepath.Join(t.TempDir(), "data"), MaxTenantHandles: 4, BusyTimeout: time.Second,
-	})
-	if err != nil {
-		t.Fatalf("open reports test manager: %v", err)
-	}
-	t.Cleanup(func() { _ = manager.Close() })
-	return manager
+	return dbtest.OpenMariaDB(t)
 }
 
-func provisionReportsTenant(t *testing.T, manager *platformdb.Manager, organizationID, slug string) *platformdb.TenantStore {
+func provisionReportsTenant(t *testing.T, manager *platformdb.MariaDBManager, organizationID, slug string) *platformdb.TenantStore {
 	t.Helper()
 	if _, err := manager.Control().Exec(`
 		INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, ?, 'active')

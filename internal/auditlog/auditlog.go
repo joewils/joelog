@@ -14,23 +14,35 @@ import (
 )
 
 type Entry struct {
-	ActorUserID string
-	Action      string
-	SubjectType string
-	SubjectID   string
-	Payload     any
-	OccurredAt  time.Time
+	OrganizationID string
+	ActorUserID    string
+	Action         string
+	SubjectType    string
+	SubjectID      string
+	Payload        any
+	OccurredAt     time.Time
 }
 
 func Append(ctx context.Context, tx *sql.Tx, entry Entry) error {
+	if entry.OrganizationID == "" {
+		return errors.New("organization ID is required")
+	}
 	payloadJSON, err := json.Marshal(entry.Payload)
 	if err != nil {
 		return fmt.Errorf("encode audit payload: %w", err)
 	}
 	var previousHash []byte
-	err = tx.QueryRowContext(ctx, `SELECT event_hash FROM audit_events ORDER BY occurred_at DESC, id DESC LIMIT 1`).Scan(&previousHash)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("load previous audit hash: %w", err)
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(last_event_hash, X'')
+		FROM audit_chain_heads
+		WHERE organization_id = ?
+		FOR UPDATE
+	`, entry.OrganizationID).Scan(&previousHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("organization audit chain is not initialized")
+	}
+	if err != nil {
+		return fmt.Errorf("lock organization audit chain: %w", err)
 	}
 	eventID, err := uuid.NewV7()
 	if err != nil {
@@ -45,23 +57,44 @@ func Append(ctx context.Context, tx *sql.Tx, entry Entry) error {
 		_, _ = hash.Write([]byte(value))
 		_, _ = hash.Write([]byte{0})
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO audit_events (id, actor_user_id, action, subject_type, subject_id, payload, previous_hash, event_hash, occurred_at)
-		VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, X''), ?, ?)
-	`, eventID.String(), entry.ActorUserID, entry.Action, entry.SubjectType, entry.SubjectID,
-		string(payloadJSON), previousHash, hash.Sum(nil), occurredAt); err != nil {
+	eventHash := hash.Sum(nil)
+	insertResult, err := tx.ExecContext(ctx, `
+		INSERT INTO audit_events (organization_id, id, actor_user_id, action, subject_type, subject_id, payload, previous_hash, event_hash, occurred_at)
+		VALUES (?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), ?, NULLIF(?, X''), ?, ?)
+	`, entry.OrganizationID, eventID.String(), entry.ActorUserID, entry.Action, entry.SubjectType,
+		entry.SubjectID, string(payloadJSON), previousHash, eventHash, occurredAt)
+	if err != nil {
 		return fmt.Errorf("append audit event: %w", err)
+	}
+	if _, err := insertResult.RowsAffected(); err != nil {
+		return fmt.Errorf("confirm audit event append: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE audit_chain_heads
+		SET last_event_id = ?, last_event_hash = ?, version = version + 1, updated_at = ?
+		WHERE organization_id = ?
+	`, eventID.String(), eventHash, occurredAt, entry.OrganizationID)
+	if err != nil {
+		return fmt.Errorf("advance organization audit chain: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		return fmt.Errorf("advance organization audit chain: affected=%d error=%w", affected, err)
 	}
 	return nil
 }
 
-func Verify(ctx context.Context, db *sql.DB) (int, error) {
-	rows, err := db.QueryContext(ctx, `
+func Verify(ctx context.Context, db *sql.DB, organizationID string) (int, error) {
+	if organizationID == "" {
+		return 0, errors.New("organization ID is required")
+	}
+	query := `
 		SELECT id, COALESCE(actor_user_id, ''), action, subject_type, COALESCE(subject_id, ''),
 		       payload, COALESCE(previous_hash, X''), event_hash, occurred_at
 		FROM audit_events
-		ORDER BY occurred_at, id
-	`)
+	`
+	query += " WHERE organization_id = ?"
+	query += " ORDER BY occurred_at, id"
+	rows, err := db.QueryContext(ctx, query, organizationID)
 	if err != nil {
 		return 0, fmt.Errorf("read audit chain: %w", err)
 	}

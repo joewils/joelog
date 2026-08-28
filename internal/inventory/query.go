@@ -58,24 +58,29 @@ func (service *Service) SearchRecords(ctx context.Context, input InventoryQuery)
 	if err != nil {
 		return RecordPage{}, err
 	}
-	where, filterArgs := inventoryWhere(query, canViewLocations)
+	where, filterArgs := inventoryWhere(query, canViewLocations, service.store.OrganizationID())
 	args := append(filterArgs, query.PageSize, (query.Page-1)*query.PageSize)
 	var total int
 	if err := service.store.DB().QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM firearm_records records
 		JOIN firearm_record_versions versions
-		  ON versions.firearm_id = records.id AND versions.version = records.current_version
-		JOIN contacts acquisition_contacts ON acquisition_contacts.id = versions.acquisition_contact_id
-		LEFT JOIN contacts disposition_contacts ON disposition_contacts.id = versions.disposition_contact_id
-		JOIN firearm_possession_states possession ON possession.firearm_id = records.id
-		LEFT JOIN storage_locations current_location ON current_location.id = possession.current_location_id
-		LEFT JOIN contacts current_custodian ON current_custodian.id = possession.current_custodian_contact_id
+		  ON versions.organization_id = records.organization_id AND versions.firearm_id = records.id AND versions.version = records.current_version
+		JOIN contacts acquisition_contacts
+		  ON acquisition_contacts.organization_id = versions.organization_id AND acquisition_contacts.id = versions.acquisition_contact_id
+		LEFT JOIN contacts disposition_contacts
+		  ON disposition_contacts.organization_id = versions.organization_id AND disposition_contacts.id = versions.disposition_contact_id
+		JOIN firearm_possession_states possession
+		  ON possession.organization_id = records.organization_id AND possession.firearm_id = records.id
+		LEFT JOIN storage_locations current_location
+		  ON current_location.organization_id = possession.organization_id AND current_location.id = possession.current_location_id
+		LEFT JOIN contacts current_custodian
+		  ON current_custodian.organization_id = possession.organization_id AND current_custodian.id = possession.current_custodian_contact_id
 	`+where, filterArgs...).Scan(&total); err != nil {
 		return RecordPage{}, fmt.Errorf("count inventory records: %w", err)
 	}
 	rows, err := service.store.DB().QueryContext(ctx, recordSelect+where+`
-		ORDER BY books.display_name COLLATE NOCASE, records.record_number DESC, records.id
+		ORDER BY books.display_name COLLATE utf8mb4_unicode_ci, records.record_number DESC, records.id
 		LIMIT ? OFFSET ?
 	`, args...)
 	if err != nil {
@@ -106,31 +111,28 @@ func (service *Service) DashboardStats(ctx context.Context) (DashboardStats, err
 	warningDate := service.now().UTC().AddDate(0, 0, 60).Format("2006-01-02")
 	var stats DashboardStats
 	err := service.store.DB().QueryRowContext(ctx, `
-		WITH current_versions AS (
-			SELECT records.status, versions.acquisition_date, versions.disposition_date, possession.status AS possession_status
-			FROM firearm_records records
-			JOIN firearm_record_versions versions
-			  ON versions.firearm_id = records.id AND versions.version = records.current_version
-			JOIN firearm_possession_states possession ON possession.firearm_id = records.id
-		), warnings AS (
-			SELECT COUNT(*) AS warning_count FROM licenses
-			WHERE expiration_date IS NOT NULL AND expiration_date <= ?
-			UNION ALL
-			SELECT COUNT(*) FROM contacts
-			WHERE ffl_expiration_date IS NOT NULL AND ffl_expiration_date <= ?
-		)
 		SELECT
-			COALESCE(SUM(CASE WHEN status = 'on_hand' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN acquisition_date = ? THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN acquisition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN disposition_date = ? THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN disposition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
-			(SELECT COALESCE(SUM(warning_count), 0) FROM warnings),
-			COALESCE(SUM(CASE WHEN status = 'on_hand' AND possession_status = 'unknown' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN possession_status IN ('in_transit', 'with_gunsmith', 'on_consignment') THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN possession_status IN ('stolen', 'lost') THEN 1 ELSE 0 END), 0)
-		FROM current_versions
-	`, warningDate, warningDate, today, weekStart, today, today, weekStart, today).Scan(
+			COALESCE(SUM(CASE WHEN records.status = 'on_hand' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN versions.acquisition_date = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN versions.acquisition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN versions.disposition_date = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN versions.disposition_date BETWEEN ? AND ? THEN 1 ELSE 0 END), 0),
+			(SELECT COUNT(*) FROM licenses
+			 WHERE organization_id = ? AND expiration_date IS NOT NULL AND expiration_date <= ?) +
+			(SELECT COUNT(*) FROM contacts
+			 WHERE organization_id = ? AND ffl_expiration_date IS NOT NULL AND ffl_expiration_date <= ?),
+			COALESCE(SUM(CASE WHEN records.status = 'on_hand' AND possession.status = 'unknown' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN possession.status IN ('in_transit', 'with_gunsmith', 'on_consignment') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN possession.status IN ('stolen', 'lost') THEN 1 ELSE 0 END), 0)
+		FROM firearm_records records
+		JOIN firearm_record_versions versions
+		  ON versions.organization_id = records.organization_id AND versions.firearm_id = records.id AND versions.version = records.current_version
+		JOIN firearm_possession_states possession
+		  ON possession.organization_id = records.organization_id AND possession.firearm_id = records.id
+		WHERE records.organization_id = ?
+	`, today, weekStart, today, today, weekStart, today,
+		service.store.OrganizationID(), warningDate, service.store.OrganizationID(), warningDate,
+		service.store.OrganizationID()).Scan(
 		&stats.OnHand, &stats.ReceivedToday, &stats.ReceivedWeek,
 		&stats.DisposedToday, &stats.DisposedWeek, &stats.NeedsReview,
 		&stats.UnknownLocation, &stats.AwayFromStorage, &stats.Missing,
@@ -149,9 +151,9 @@ func (service *Service) DashboardStats(ctx context.Context) (DashboardStats, err
 func (service *Service) ListManagedValues(ctx context.Context) (ManagedValues, error) {
 	rows, err := service.store.DB().QueryContext(ctx, `
 		SELECT kind, value FROM managed_list_values
-		WHERE active = 1
-		ORDER BY kind, value COLLATE NOCASE
-	`)
+		WHERE organization_id = ? AND active = 1
+		ORDER BY kind, value COLLATE utf8mb4_unicode_ci
+	`, service.store.OrganizationID())
 	if err != nil {
 		return ManagedValues{}, fmt.Errorf("list managed values: %w", err)
 	}
@@ -221,9 +223,10 @@ func normalizeInventoryQuery(input InventoryQuery) (InventoryQuery, error) {
 	return input, nil
 }
 
-func inventoryWhere(input InventoryQuery, includeCustody bool) (string, []any) {
-	clauses := []string{"versions.version = records.current_version"}
-	args := make([]any, 0, 8)
+func inventoryWhere(input InventoryQuery, includeCustody bool, organizationID string) (string, []any) {
+	clauses := []string{"records.organization_id = ?", "versions.version = records.current_version"}
+	args := make([]any, 0, 9)
+	args = append(args, organizationID)
 	if input.Status != "all" {
 		clauses = append(clauses, "records.status = ?")
 		args = append(args, input.Status)
@@ -243,13 +246,13 @@ func inventoryWhere(input InventoryQuery, includeCustody bool) (string, []any) {
 	if input.Search != "" {
 		term := "%" + escapeLike(input.Search) + "%"
 		searchClause := `(
-			versions.serial_number LIKE ? ESCAPE '\' OR versions.manufacturer LIKE ? ESCAPE '\' OR
-			versions.importer LIKE ? ESCAPE '\' OR versions.model LIKE ? ESCAPE '\' OR
-			versions.caliber LIKE ? ESCAPE '\' OR versions.firearm_type LIKE ? ESCAPE '\' OR
-			acquisition_contacts.display_name LIKE ? ESCAPE '\' OR disposition_contacts.display_name LIKE ? ESCAPE '\'`
+			versions.serial_number COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR versions.manufacturer COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR
+			versions.importer COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR versions.model COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR
+			versions.caliber COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR versions.firearm_type COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR
+			acquisition_contacts.display_name COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR disposition_contacts.display_name COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!'`
 		searchFields := 8
 		if includeCustody {
-			searchClause += ` OR current_location.name LIKE ? ESCAPE '\' OR current_custodian.display_name LIKE ? ESCAPE '\'`
+			searchClause += ` OR current_location.name COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!' OR current_custodian.display_name COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!'`
 			searchFields = 10
 		}
 		clauses = append(clauses, searchClause+")")
@@ -261,9 +264,9 @@ func inventoryWhere(input InventoryQuery, includeCustody bool) (string, []any) {
 }
 
 func escapeLike(value string) string {
-	value = strings.ReplaceAll(value, `\`, `\\`)
-	value = strings.ReplaceAll(value, `%`, `\%`)
-	return strings.ReplaceAll(value, `_`, `\_`)
+	value = strings.ReplaceAll(value, `!`, `!!`)
+	value = strings.ReplaceAll(value, `%`, `!%`)
+	return strings.ReplaceAll(value, `_`, `!_`)
 }
 
 func dateBefore(left, right string) bool {

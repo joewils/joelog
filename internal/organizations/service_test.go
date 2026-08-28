@@ -3,12 +3,11 @@ package organizations
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/joewils/joeffl/internal/identity"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
 func TestCreateProvisionsTenantAndScopesOrganizationLists(t *testing.T) {
@@ -146,20 +145,7 @@ func (failingProvisioner) ProvisionTenant(context.Context, string) error {
 	return errors.New("provisioning unavailable")
 }
 
-func openTestManager(t *testing.T) *platformdb.Manager {
+func openTestManager(t *testing.T) *platformdb.MariaDBManager {
 	t.Helper()
-	manager, err := platformdb.Open(context.Background(), platformdb.Options{
-		DataDir:          filepath.Join(t.TempDir(), "data"),
-		MaxTenantHandles: 4,
-		BusyTimeout:      time.Second,
-	})
-	if err != nil {
-		t.Fatalf("open database manager: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := manager.Close(); err != nil {
-			t.Errorf("close database manager: %v", err)
-		}
-	})
-	return manager
+	return dbtest.OpenMariaDB(t)
 }

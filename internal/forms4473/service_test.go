@@ -5,14 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/joewils/joeffl/internal/auditlog"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
 const (
@@ -26,7 +25,7 @@ const (
 var formTestKey = bytes.Repeat([]byte{0x42}, 32)
 
 type formFixture struct {
-	manager *platformdb.Manager
+	manager *platformdb.MariaDBManager
 	store   *platformdb.TenantStore
 	service *Service
 	records []inventory.Record
@@ -50,7 +49,7 @@ func TestEncryptedForm4473LifecycleAndCorrection(t *testing.T) {
 		t.Fatalf("unexpected draft: %#v", form)
 	}
 	var ciphertext []byte
-	if err := fixture.store.DB().QueryRow(`SELECT response_ciphertext FROM form_4473_versions WHERE form_id = ? AND version = 1`, form.ID).Scan(&ciphertext); err != nil {
+	if err := fixture.store.DB().QueryRow(`SELECT response_ciphertext FROM form_4473_versions WHERE organization_id = ? AND form_id = ? AND version = 1`, fixture.store.OrganizationID(), form.ID).Scan(&ciphertext); err != nil {
 		t.Fatalf("read encrypted responses: %v", err)
 	}
 	if bytes.Contains(ciphertext, []byte(responses.SectionB.FullName)) || bytes.Contains(ciphertext, []byte(responses.SectionB.SocialSecurity)) {
@@ -93,16 +92,16 @@ func TestEncryptedForm4473LifecycleAndCorrection(t *testing.T) {
 	if corrected.CurrentVersion != 2 || corrected.Responses.SectionB.Address != responses.SectionB.Address || len(corrected.Signatures) != 3 {
 		t.Fatalf("unexpected correction: %#v", corrected)
 	}
-	if _, err := fixture.store.DB().Exec(`UPDATE form_4473_versions SET response_ciphertext = X'00' WHERE form_id = ? AND version = 1`, form.ID); err == nil {
+	if _, err := fixture.store.DB().Exec(`UPDATE form_4473_versions SET response_ciphertext = X'00' WHERE organization_id = ? AND form_id = ? AND version = 1`, fixture.store.OrganizationID(), form.ID); err == nil {
 		t.Fatal("expected immutable Form 4473 version trigger")
 	}
-	if _, err := fixture.store.DB().Exec(`DELETE FROM form_4473_signatures WHERE form_id = ?`, form.ID); err == nil {
+	if _, err := fixture.store.DB().Exec(`DELETE FROM form_4473_signatures WHERE organization_id = ? AND form_id = ?`, fixture.store.OrganizationID(), form.ID); err == nil {
 		t.Fatal("expected immutable Form 4473 signature trigger")
 	}
-	if _, err := fixture.store.DB().Exec(`DELETE FROM form_4473_records WHERE id = ?`, form.ID); err == nil {
+	if _, err := fixture.store.DB().Exec(`DELETE FROM form_4473_records WHERE organization_id = ? AND id = ?`, fixture.store.OrganizationID(), form.ID); err == nil {
 		t.Fatal("expected retained Form 4473 trigger")
 	}
-	if _, err := auditlog.Verify(context.Background(), fixture.store.DB()); err != nil {
+	if _, err := auditlog.Verify(context.Background(), fixture.store.DB(), fixture.store.OrganizationID()); err != nil {
 		t.Fatalf("verify Form 4473 audit chain: %v", err)
 	}
 }
@@ -125,9 +124,9 @@ func TestForm4473RolesDocumentsAndTenantIsolation(t *testing.T) {
 
 	digest := sha256.Sum256([]byte("supporting document"))
 	_, err = fixture.store.DB().Exec(`
-		INSERT INTO documents (id, firearm_id, original_filename, content_type, byte_size, content_sha256, storage_key, scan_engine, scan_result, uploaded_by_user_id, retention_until)
-		VALUES (?, ?, 'permit.pdf', 'application/pdf', 19, ?, ?, 'test', 'clean', ?, '9999-12-31T23:59:59Z')
-	`, formDocumentID, fixture.records[0].ID, digest[:], formOrganizationID+"/"+formDocumentID, formOwnerID)
+		INSERT INTO documents (organization_id, id, firearm_id, original_filename, content_type, byte_size, content_sha256, storage_key, scan_engine, scan_result, uploaded_by_user_id, retention_until)
+		VALUES (?, ?, ?, 'permit.pdf', 'application/pdf', 19, ?, ?, 'test', 'clean', ?, '9999-12-31T23:59:59Z')
+	`, fixture.store.OrganizationID(), formDocumentID, fixture.records[0].ID, digest[:], formOrganizationID+"/"+formDocumentID, formOwnerID)
 	if err != nil {
 		t.Fatalf("seed supporting document: %v", err)
 	}
@@ -139,7 +138,7 @@ func TestForm4473RolesDocumentsAndTenantIsolation(t *testing.T) {
 		t.Fatalf("load linked Form 4473 document: %#v error=%v", loaded.Documents, err)
 	}
 
-	other := newFormFixture(t, otherFormOrganizationID, 1)
+	other := newFormFixtureWithManager(t, fixture.manager, otherFormOrganizationID, 1)
 	if _, err := other.service.Get(context.Background(), form.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected cross-tenant Form 4473 denial, got %v", err)
 	}
@@ -153,11 +152,11 @@ func TestForm4473RolesDocumentsAndTenantIsolation(t *testing.T) {
 
 func newFormFixture(t *testing.T, organizationID string, firearmCount int) formFixture {
 	t.Helper()
-	manager, err := platformdb.Open(context.Background(), platformdb.Options{DataDir: filepath.Join(t.TempDir(), "data"), MaxTenantHandles: 2, BusyTimeout: time.Second})
-	if err != nil {
-		t.Fatalf("open Form 4473 database: %v", err)
-	}
-	t.Cleanup(func() { _ = manager.Close() })
+	return newFormFixtureWithManager(t, dbtest.OpenMariaDB(t), organizationID, firearmCount)
+}
+
+func newFormFixtureWithManager(t *testing.T, manager *platformdb.MariaDBManager, organizationID string, firearmCount int) formFixture {
+	t.Helper()
 	if _, err := manager.Control().Exec(`INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, 'Form Test', 'active')`, organizationID, "forms-"+organizationID[len(organizationID)-4:]); err != nil {
 		t.Fatalf("create Form 4473 organization: %v", err)
 	}

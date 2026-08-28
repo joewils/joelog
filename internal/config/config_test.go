@@ -11,16 +11,10 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load default configuration: %v", err)
 	}
-	if cfg.DatabaseDataDir != "var/data" {
-		t.Fatalf("expected default database directory, got %q", cfg.DatabaseDataDir)
+	if cfg.MariaDBTLSMode != "disabled" || cfg.MariaDBConnectTime != 5*time.Second || cfg.MariaDBReadTime != 15*time.Second || cfg.MariaDBWriteTime != 15*time.Second || cfg.MariaDBMaxOpen != 8 || cfg.MariaDBMaxIdle != 4 || cfg.MariaDBMaxLifetime != 30*time.Minute {
+		t.Fatalf("unexpected MariaDB connection defaults: %#v", cfg)
 	}
-	if cfg.DatabaseBusyTime != 5*time.Second {
-		t.Fatalf("expected five second busy timeout, got %s", cfg.DatabaseBusyTime)
-	}
-	if cfg.MaxTenantHandles != 32 {
-		t.Fatalf("expected 32 tenant handles, got %d", cfg.MaxTenantHandles)
-	}
-	if cfg.ObjectDriver != "local" || cfg.ObjectStorageDir != "var/objects" || cfg.BackupDir != "var/backups" || cfg.BackupInterval != time.Hour || cfg.BackupRetention != 30*24*time.Hour {
+	if cfg.ObjectDriver != "local" || cfg.ObjectStorageDir != "var/objects" {
 		t.Fatalf("unexpected M4 defaults: %#v", cfg)
 	}
 	if cfg.SecureCookies {
@@ -31,28 +25,31 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadUsesMariaDBSettings(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("MARIADB_ADDRESS", "database.example.com:3307")
+	t.Setenv("MARIADB_DATABASE", "records")
+	t.Setenv("MARIADB_USERNAME", "application")
+	t.Setenv("MARIADB_PASSWORD", "secret")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load MariaDB configuration: %v", err)
+	}
+	if cfg.MariaDBAddress != "database.example.com:3307" || cfg.MariaDBName != "records" || cfg.MariaDBUsername != "application" || cfg.MariaDBPassword != "secret" {
+		t.Fatalf("unexpected MariaDB configuration: %#v", cfg)
+	}
+}
+
 func TestLoadRejectsInvalidDatabaseSettings(t *testing.T) {
-	t.Setenv("DATABASE_BUSY_TIMEOUT", "0s")
+	t.Setenv("MARIADB_READ_TIMEOUT", "0s")
 	if _, err := Load(); err == nil {
-		t.Fatal("expected zero busy timeout to be rejected")
+		t.Fatal("expected zero MariaDB read timeout to be rejected")
 	}
 }
 
 func TestLoadUsesSecureCookiesOutsideDevelopment(t *testing.T) {
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("COOKIE_SECURE", "true")
-	t.Setenv("PUBLIC_BASE_URL", "https://app.example.com")
-	t.Setenv("MFA_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-	t.Setenv("FORM_4473_ENCRYPTION_KEY", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
-	t.Setenv("SMTP_ADDRESS", "smtp.example.com:587")
-	t.Setenv("SMTP_FROM", "security@example.com")
-	t.Setenv("MALWARE_SCANNER_ADDRESS", "clamav.internal:3310")
-	t.Setenv("OBJECT_STORAGE_DRIVER", "s3")
-	t.Setenv("S3_ENDPOINT", "s3.example.com")
-	t.Setenv("S3_BUCKET", "joeffl-documents")
-	t.Setenv("S3_BACKUP_BUCKET", "joeffl-backups")
-	t.Setenv("S3_ACCESS_KEY", "access")
-	t.Setenv("S3_SECRET_KEY", "secret")
+	setProductionEnvironment(t)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("load production configuration: %v", err)
@@ -63,11 +60,7 @@ func TestLoadUsesSecureCookiesOutsideDevelopment(t *testing.T) {
 }
 
 func TestLoadRequiresMalwareScannerOutsideDevelopment(t *testing.T) {
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("PUBLIC_BASE_URL", "https://app.example.com")
-	t.Setenv("MFA_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-	t.Setenv("SMTP_ADDRESS", "smtp.example.com:587")
-	t.Setenv("SMTP_FROM", "security@example.com")
+	setProductionEnvironment(t)
 	t.Setenv("MALWARE_SCANNER_ADDRESS", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected production malware scanner requirement")
@@ -75,22 +68,18 @@ func TestLoadRequiresMalwareScannerOutsideDevelopment(t *testing.T) {
 }
 
 func TestLoadRequiresS3TLSOutsideDevelopment(t *testing.T) {
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("PUBLIC_BASE_URL", "https://app.example.com")
-	t.Setenv("MFA_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-	t.Setenv("FORM_4473_ENCRYPTION_KEY", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
-	t.Setenv("SMTP_ADDRESS", "smtp.example.com:587")
-	t.Setenv("SMTP_FROM", "security@example.com")
-	t.Setenv("MALWARE_SCANNER_ADDRESS", "clamav.internal:3310")
-	t.Setenv("OBJECT_STORAGE_DRIVER", "s3")
-	t.Setenv("S3_ENDPOINT", "s3.example.com")
-	t.Setenv("S3_BUCKET", "joeffl-documents")
-	t.Setenv("S3_BACKUP_BUCKET", "joeffl-backups")
-	t.Setenv("S3_ACCESS_KEY", "access")
-	t.Setenv("S3_SECRET_KEY", "secret")
+	setProductionEnvironment(t)
 	t.Setenv("S3_USE_TLS", "false")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected production S3 TLS requirement")
+	}
+}
+
+func TestLoadRequiresVerifiedMariaDBTLSOutsideDevelopment(t *testing.T) {
+	setProductionEnvironment(t)
+	t.Setenv("MARIADB_TLS_MODE", "disabled")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected production MariaDB TLS requirement")
 	}
 }
 
@@ -100,4 +89,23 @@ func TestLoadRejectsInvalidForm4473EncryptionKey(t *testing.T) {
 	if _, err := Load(); err == nil {
 		t.Fatal("expected invalid Form 4473 encryption key rejection")
 	}
+}
+
+func setProductionEnvironment(t *testing.T) {
+	t.Helper()
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("COOKIE_SECURE", "true")
+	t.Setenv("PUBLIC_BASE_URL", "https://app.example.com")
+	t.Setenv("MARIADB_PASSWORD", "database-secret")
+	t.Setenv("MARIADB_TLS_MODE", "verify-full")
+	t.Setenv("MFA_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	t.Setenv("FORM_4473_ENCRYPTION_KEY", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
+	t.Setenv("SMTP_ADDRESS", "smtp.example.com:587")
+	t.Setenv("SMTP_FROM", "security@example.com")
+	t.Setenv("MALWARE_SCANNER_ADDRESS", "clamav.internal:3310")
+	t.Setenv("OBJECT_STORAGE_DRIVER", "s3")
+	t.Setenv("S3_ENDPOINT", "s3.example.com")
+	t.Setenv("S3_BUCKET", "joeffl-documents")
+	t.Setenv("S3_ACCESS_KEY", "access")
+	t.Setenv("S3_SECRET_KEY", "secret")
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/auditlog"
 	"github.com/joewils/joeffl/internal/organizations"
@@ -125,24 +126,28 @@ func (service *Service) CreateLicense(ctx context.Context, input LicenseInput) (
 		StateCode:       normalized.StateCode,
 		PostalCode:      normalized.PostalCode,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return License{}, fmt.Errorf("begin license creation: %w", err)
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO licenses (
-			id, display_name, license_number, license_type, expiration_date,
+			organization_id, id, display_name, license_number, license_type, expiration_date,
 			premises_address, city, state_code, postal_code, created_by_user_id
-		) VALUES (?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)
-		RETURNING created_at
-	`, license.ID, license.DisplayName, license.LicenseNumber, license.LicenseType, license.ExpirationDate,
-		license.PremisesAddress, license.City, license.StateCode, license.PostalCode, service.actorID).Scan(&license.CreatedAt)
+		) VALUES (?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)
+	`, service.store.OrganizationID(), license.ID, license.DisplayName, license.LicenseNumber, license.LicenseType, license.ExpirationDate,
+		license.PremisesAddress, license.City, license.StateCode, license.PostalCode, service.actorID)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isDuplicateError(err) {
 			return License{}, ErrDuplicate
 		}
 		return License{}, fmt.Errorf("create license: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM licenses WHERE organization_id = ? AND id = ?
+	`, service.store.OrganizationID(), license.ID).Scan(&license.CreatedAt); err != nil {
+		return License{}, fmt.Errorf("read created license: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "license.created", "license", license.ID, map[string]any{
 		"display_name": license.DisplayName,
@@ -169,30 +174,34 @@ func (service *Service) CreateBook(ctx context.Context, input BookInput) (BoundB
 		return BoundBook{}, fmt.Errorf("generate bound book ID: %w", err)
 	}
 	book := BoundBook{ID: id.String(), LicenseID: licenseID, DisplayName: displayName, Category: category, Status: "active", NextRecordNumber: 1}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return BoundBook{}, fmt.Errorf("begin bound book creation: %w", err)
 	}
 	defer tx.Rollback()
 	var licenseExists int
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM licenses WHERE id = ?)`, licenseID).Scan(&licenseExists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM licenses WHERE organization_id = ? AND id = ?)`, service.store.OrganizationID(), licenseID).Scan(&licenseExists); err != nil {
 		return BoundBook{}, fmt.Errorf("check bound book license: %w", err)
 	}
 	if licenseExists != 1 {
 		return BoundBook{}, ErrLicenseNotFound
 	}
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO bound_books (id, license_id, display_name, category, created_by_user_id)
-		VALUES (?, ?, ?, ?, ?)
-		RETURNING created_at
-	`, book.ID, book.LicenseID, book.DisplayName, book.Category, service.actorID).Scan(&book.CreatedAt)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO bound_books (organization_id, id, license_id, display_name, category, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, service.store.OrganizationID(), book.ID, book.LicenseID, book.DisplayName, book.Category, service.actorID)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isDuplicateError(err) {
 			return BoundBook{}, ErrDuplicate
 		}
 		return BoundBook{}, fmt.Errorf("create bound book: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO book_sequences (book_id, next_record_number) VALUES (?, 1)`, book.ID); err != nil {
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM bound_books WHERE organization_id = ? AND id = ?
+	`, service.store.OrganizationID(), book.ID).Scan(&book.CreatedAt); err != nil {
+		return BoundBook{}, fmt.Errorf("read created bound book: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO book_sequences (organization_id, book_id, next_record_number) VALUES (?, ?, 1)`, service.store.OrganizationID(), book.ID); err != nil {
 		return BoundBook{}, fmt.Errorf("initialize bound book sequence: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "bound_book.created", "bound_book", book.ID, map[string]any{
@@ -224,17 +233,21 @@ func (service *Service) BootstrapPersonalCollection(ctx context.Context) (Licens
 		ID: bookID.String(), LicenseID: license.ID, DisplayName: "Personal Firearms",
 		Category: BookMixed, Status: "active", NextRecordNumber: 1,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return License{}, BoundBook{}, fmt.Errorf("begin personal collection bootstrap: %w", err)
 	}
 	defer tx.Rollback()
-	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO licenses (id, display_name, license_type, created_by_user_id)
-		VALUES (?, ?, ?, ?)
-		RETURNING created_at
-	`, license.ID, license.DisplayName, license.LicenseType, service.actorID).Scan(&license.CreatedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO licenses (organization_id, id, display_name, license_type, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?)
+	`, service.store.OrganizationID(), license.ID, license.DisplayName, license.LicenseType, service.actorID); err != nil {
 		return License{}, BoundBook{}, fmt.Errorf("create personal license: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM licenses WHERE organization_id = ? AND id = ?
+	`, service.store.OrganizationID(), license.ID).Scan(&license.CreatedAt); err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("read personal license: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "license.created", "license", license.ID, map[string]any{
 		"display_name": license.DisplayName,
@@ -242,14 +255,18 @@ func (service *Service) BootstrapPersonalCollection(ctx context.Context) (Licens
 	}); err != nil {
 		return License{}, BoundBook{}, err
 	}
-	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO bound_books (id, license_id, display_name, category, created_by_user_id)
-		VALUES (?, ?, ?, ?, ?)
-		RETURNING created_at
-	`, book.ID, book.LicenseID, book.DisplayName, book.Category, service.actorID).Scan(&book.CreatedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO bound_books (organization_id, id, license_id, display_name, category, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, service.store.OrganizationID(), book.ID, book.LicenseID, book.DisplayName, book.Category, service.actorID); err != nil {
 		return License{}, BoundBook{}, fmt.Errorf("create personal bound book: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO book_sequences (book_id, next_record_number) VALUES (?, 1)`, book.ID); err != nil {
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM bound_books WHERE organization_id = ? AND id = ?
+	`, service.store.OrganizationID(), book.ID).Scan(&book.CreatedAt); err != nil {
+		return License{}, BoundBook{}, fmt.Errorf("read personal bound book: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO book_sequences (organization_id, book_id, next_record_number) VALUES (?, ?, 1)`, service.store.OrganizationID(), book.ID); err != nil {
 		return License{}, BoundBook{}, fmt.Errorf("initialize personal book sequence: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "bound_book.created", "bound_book", book.ID, map[string]any{
@@ -271,10 +288,11 @@ func (service *Service) ListLicenses(ctx context.Context) ([]License, error) {
 		       COALESCE(l.city, ''), COALESCE(l.state_code, ''), COALESCE(l.postal_code, ''), l.created_at,
 		       b.id, b.display_name, b.category, b.status, s.next_record_number, b.created_at
 		FROM licenses l
-		LEFT JOIN bound_books b ON b.license_id = l.id
-		LEFT JOIN book_sequences s ON s.book_id = b.id
-		ORDER BY l.display_name COLLATE NOCASE, l.id, b.display_name COLLATE NOCASE, b.id
-	`)
+		LEFT JOIN bound_books b ON b.organization_id = l.organization_id AND b.license_id = l.id
+		LEFT JOIN book_sequences s ON s.organization_id = b.organization_id AND s.book_id = b.id
+		WHERE l.organization_id = ?
+		ORDER BY l.display_name COLLATE utf8mb4_unicode_ci, l.id, b.display_name COLLATE utf8mb4_unicode_ci, b.id
+	`, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list licenses and books: %w", err)
 	}
@@ -316,9 +334,14 @@ func (service *Service) ListLicenses(ctx context.Context) ([]License, error) {
 
 func (service *Service) appendAudit(ctx context.Context, tx *sql.Tx, action, subjectType, subjectID string, payload any) error {
 	return auditlog.Append(ctx, tx, auditlog.Entry{
-		ActorUserID: service.actorID, Action: action, SubjectType: subjectType,
+		OrganizationID: service.store.OrganizationID(), ActorUserID: service.actorID, Action: action, SubjectType: subjectType,
 		SubjectID: subjectID, Payload: payload, OccurredAt: service.now(),
 	})
+}
+
+func isDuplicateError(err error) bool {
+	var databaseError *mysql.MySQLError
+	return errors.As(err, &databaseError) && databaseError.Number == 1062
 }
 
 func normalizeLicenseInput(input LicenseInput) (LicenseInput, error) {

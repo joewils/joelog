@@ -1,6 +1,6 @@
 # JoeLog Location and Possession Tracking Plan
 
-- Status: Proposed
+- Status: Implemented
 - Date: 2026-08-27
 - Scope: Private collection tracking first; FFL-specific workflows only after compliance review
 
@@ -19,14 +19,14 @@ This feature does not add GPS tracking, browser geolocation, or automatic claims
 
 The implementation must build on these existing boundaries:
 
-- Each organization has a dedicated tenant SQLite database. Tenant tables do not repeat `organization_id`; `tenant_metadata` binds the database to its organization.
+- Tenant-owned rows share one MariaDB schema and include `organization_id` in primary, candidate, and foreign keys. Organization-bound stores supply the tenant predicate.
 - `firearm_records.status` is the legal ownership projection with `on_hand` and `disposed` values. It must not be overloaded with vault, transit, service, or loss states.
 - `firearm_record_versions` is the immutable A&D history. Possession changes must not create correction versions unless an A&D field actually changes.
 - `audit_events` is the organization-wide, hash-chained security audit. Each possession command must append an audit event in the same transaction.
 - `contacts` is the source of party and FFL data. Custody events reference a contact and retain an immutable snapshot rather than accepting unrelated free-form party records.
 - Domain services own authorization, validation, transactions, and audit writes. Web handlers only parse transport input and render results.
 
-See [ADR 0002](adr/0002-regulated-record-versioning.md), the current [inventory migration](../internal/platform/database/migrations/tenant/00003_inventory_records.sql), and [inventory service](../internal/inventory/records.go).
+See [ADR 0001](adr/0001-mariadb-tenant-isolation.md), [ADR 0002](adr/0002-regulated-record-versioning.md), the current [MariaDB schema](../internal/platform/database/migrations/mariadb/00001_schema.sql), and [inventory service](../internal/inventory/records.go).
 
 ## 3. Domain Vocabulary
 
@@ -72,9 +72,11 @@ Use explicit event types rather than deriving intent from a status pair:
 - `disposition_linked`
 - `correction`
 
-## 4. Proposed Tenant Schema
+## 4. Implemented Tenant Schema
 
-Add an additive Goose migration named `00007_location_and_possession.sql`.
+The tables are defined in the embedded MariaDB schema. Each includes a non-null
+`organization_id`, and every tenant-owned relationship uses a composite foreign
+key containing it.
 
 ### `storage_locations`
 
@@ -114,7 +116,7 @@ This is the append-only custody timeline.
 | `custodian_contact_id` | Nullable canonical party reference |
 | `effective_at` | UTC time the movement or status change occurred |
 | `recorded_at` | Database-generated UTC insertion time |
-| `performed_by_user_id` | Control-database user ID; nullable only for migration initialization |
+| `performed_by_user_id` | Global user ID; nullable only for migration initialization |
 | `notes` | Optional 1-1000 character operational note |
 | `corrects_event_id` | Nullable self-reference used only by a correction event |
 | `party_name`, party address columns, `party_ffl_number` | Immutable contact snapshot when a custodian is involved |
@@ -265,16 +267,17 @@ The backfill must not claim that an existing firearm was stored at a particular 
 
 ## 10. Indexing and Query Plan
 
-Because inventory tables live in a per-organization database, do not add `organization_id` compound indexes from a shared-database design. Add:
+All tenant indexes begin with `organization_id` so access paths retain the
+organization boundary. The implemented indexes include:
 
-- `storage_locations(parent_id, active, name COLLATE NOCASE)`
-- `firearm_possession_states(status, firearm_id)`
-- `firearm_possession_states(current_location_id, status, firearm_id)`
-- `firearm_possession_states(current_custodian_contact_id, status)` where the contact is non-null
-- `firearm_possession_events(firearm_id, effective_at DESC, recorded_at DESC, id)`
-- `firearm_possession_events(custodian_contact_id, effective_at DESC)` where the contact is non-null
+- `storage_locations(organization_id, parent_id, active, name)`
+- `firearm_possession_states(organization_id, status, firearm_id)`
+- `firearm_possession_states(organization_id, current_location_id, status, firearm_id)`
+- `firearm_possession_states(organization_id, current_custodian_contact_id, status)`
+- `firearm_possession_events(organization_id, firearm_id, effective_at DESC, recorded_at DESC, id)`
+- `firearm_possession_events(organization_id, custodian_contact_id, effective_at DESC)`
 
-The existing serial number stores entered text and uses case-insensitive lookup. Do not silently change its collation or make serial numbers globally unique as part of this feature. Benchmark joined inventory filters with the existing 10,000-record fixture and inspect `EXPLAIN QUERY PLAN` before adding further indexes.
+The existing serial number stores entered text and uses case-insensitive lookup. Do not silently change its collation or make serial numbers globally unique as part of this feature. Benchmark joined inventory filters with the existing 10,000-record fixture and inspect `EXPLAIN` before adding further indexes.
 
 ## 11. Phase 1 Delivery Slices
 

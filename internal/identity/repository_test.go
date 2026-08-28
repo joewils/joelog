@@ -2,11 +2,9 @@ package identity
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
-	"time"
 
-	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
 func TestCreateAndFindUserNormalizesIdentity(t *testing.T) {
@@ -47,18 +45,6 @@ func TestCreateUserRejectsInvalidInput(t *testing.T) {
 
 func testRepository(t *testing.T) *Repository {
 	t.Helper()
-	manager, err := platformdb.Open(context.Background(), platformdb.Options{
-		DataDir:          filepath.Join(t.TempDir(), "data"),
-		MaxTenantHandles: 1,
-		BusyTimeout:      time.Second,
-	})
-	if err != nil {
-		t.Fatalf("open database manager: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := manager.Close(); err != nil {
-			t.Errorf("close database manager: %v", err)
-		}
-	})
+	manager := dbtest.OpenMariaDB(t)
 	return NewRepository(manager.Control())
 }

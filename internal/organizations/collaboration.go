@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 )
 
@@ -111,12 +112,12 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 		return Invitation{}, err
 	}
 
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Invitation{}, fmt.Errorf("begin invitation transaction: %w", err)
 	}
 	defer tx.Rollback()
-	actorRole, err := membershipRole(ctx, tx, input.OrganizationID, input.ActorUserID)
+	actorRole, err := membershipRoleForUpdate(ctx, tx, input.OrganizationID, input.ActorUserID)
 	if err != nil || !actorRole.CanManageMembers() {
 		return Invitation{}, ErrForbidden
 	}
@@ -126,7 +127,7 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 		SELECT EXISTS (
 			SELECT 1 FROM memberships m
 			JOIN users u ON u.id = m.user_id
-			WHERE m.organization_id = ? AND u.email = ? COLLATE NOCASE
+			WHERE m.organization_id = ? AND u.email = ?
 		)
 	`, input.OrganizationID, email).Scan(&existingMember); err != nil {
 		return Invitation{}, fmt.Errorf("check existing member: %w", err)
@@ -134,15 +135,16 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 	if existingMember == 1 {
 		return Invitation{}, errors.New("user is already an organization member")
 	}
+	now := service.now().UTC()
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE invitations
 		SET revoked_at = ?
 		WHERE organization_id = ?
-		  AND email = ? COLLATE NOCASE
+		  AND email = ?
 		  AND accepted_at IS NULL
 		  AND revoked_at IS NULL
-		  AND unixepoch(expires_at) <= ?
-	`, service.now().UTC().Format(time.RFC3339), input.OrganizationID, email, service.now().UTC().Unix()); err != nil {
+		  AND expires_at <= ?
+	`, formatDatabaseTime(now), input.OrganizationID, email, formatDatabaseTime(now)); err != nil {
 		return Invitation{}, fmt.Errorf("expire previous invitations: %w", err)
 	}
 
@@ -155,7 +157,7 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 	if err != nil {
 		return Invitation{}, fmt.Errorf("generate invitation ID: %w", err)
 	}
-	expiresAt := service.now().UTC().Add(service.invitationTTL)
+	expiresAt := now.Add(service.invitationTTL)
 	invitation := Invitation{
 		ID:             id.String(),
 		OrganizationID: input.OrganizationID,
@@ -165,10 +167,10 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 		ExpiresAt:      expiresAt,
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO invitations (id, organization_id, email, role, token_digest, invited_by_user_id, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, invitation.ID, invitation.OrganizationID, invitation.Email, invitation.Role, digest[:], input.ActorUserID, expiresAt.Format(time.RFC3339)); err != nil {
-		if strings.Contains(err.Error(), "invitations.organization_id, invitations.email") {
+		INSERT INTO invitations (id, organization_id, email, role, token_digest, invited_by_user_id, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, invitation.ID, invitation.OrganizationID, invitation.Email, invitation.Role, digest[:], input.ActorUserID, formatDatabaseTime(expiresAt), formatDatabaseTime(now)); err != nil {
+		if isDuplicateKey(err) {
 			return Invitation{}, ErrInvitationExists
 		}
 		return Invitation{}, fmt.Errorf("create invitation: %w", err)
@@ -188,28 +190,52 @@ func (service *CollaborationService) Accept(ctx context.Context, token, userID s
 		return Membership{}, ErrInvalidInvitation
 	}
 
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Membership{}, fmt.Errorf("begin invitation acceptance: %w", err)
 	}
 	defer tx.Rollback()
 
-	var invitationID, organizationID, invitedEmail string
-	var role Role
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, organization_id, email, role
+	now := service.now().UTC()
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, organization_id, email, role,
+		       accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
 		FROM invitations
 		WHERE token_digest = ?
-		  AND accepted_at IS NULL
-		  AND revoked_at IS NULL
-		  AND unixepoch(expires_at) > ?
-	`, digest, service.now().UTC().Unix()).Scan(&invitationID, &organizationID, &invitedEmail, &role)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Membership{}, ErrInvalidInvitation
-	}
+		ORDER BY organization_id, id
+		LIMIT 2
+		FOR UPDATE
+	`, formatDatabaseTime(now), digest)
 	if err != nil {
 		return Membership{}, fmt.Errorf("load invitation: %w", err)
 	}
+	type invitationMatch struct {
+		id             string
+		organizationID string
+		email          string
+		role           Role
+		active         int
+	}
+	var matches []invitationMatch
+	for rows.Next() {
+		var match invitationMatch
+		if err := rows.Scan(&match.id, &match.organizationID, &match.email, &match.role, &match.active); err != nil {
+			rows.Close()
+			return Membership{}, fmt.Errorf("scan invitation: %w", err)
+		}
+		matches = append(matches, match)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return Membership{}, fmt.Errorf("iterate invitations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return Membership{}, fmt.Errorf("close invitations: %w", err)
+	}
+	if len(matches) != 1 || matches[0].active != 1 {
+		return Membership{}, ErrInvalidInvitation
+	}
+	match := matches[0]
 
 	var userEmail string
 	if err := tx.QueryRowContext(ctx, `SELECT email FROM users WHERE id = ?`, userID).Scan(&userEmail); err != nil {
@@ -218,21 +244,21 @@ func (service *CollaborationService) Accept(ctx context.Context, token, userID s
 		}
 		return Membership{}, fmt.Errorf("load invited user: %w", err)
 	}
-	if !strings.EqualFold(userEmail, invitedEmail) {
+	if !strings.EqualFold(userEmail, match.email) {
 		return Membership{}, ErrInvalidInvitation
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO memberships (organization_id, user_id, role)
-		VALUES (?, ?, ?)
-	`, organizationID, userID, role); err != nil {
+		INSERT INTO memberships (organization_id, user_id, role, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, match.organizationID, userID, match.role, formatDatabaseTime(now), formatDatabaseTime(now)); err != nil {
 		return Membership{}, ErrInvalidInvitation
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE invitations
 		SET accepted_at = ?
-		WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL
-	`, service.now().UTC().Format(time.RFC3339), invitationID)
+		WHERE organization_id = ? AND id = ? AND accepted_at IS NULL AND revoked_at IS NULL
+	`, formatDatabaseTime(now), match.organizationID, match.id)
 	if err != nil {
 		return Membership{}, fmt.Errorf("accept invitation: %w", err)
 	}
@@ -243,7 +269,7 @@ func (service *CollaborationService) Accept(ctx context.Context, token, userID s
 	if err := tx.Commit(); err != nil {
 		return Membership{}, fmt.Errorf("commit invitation acceptance: %w", err)
 	}
-	return Membership{OrganizationID: organizationID, UserID: userID, Role: role}, nil
+	return Membership{OrganizationID: match.organizationID, UserID: userID, Role: match.role}, nil
 }
 
 func (service *CollaborationService) RevokeInvitation(ctx context.Context, actorUserID, organizationID, invitationID string) error {
@@ -257,20 +283,32 @@ func (service *CollaborationService) RevokeInvitation(ctx context.Context, actor
 		return errors.New("invitation ID must be a UUID")
 	}
 
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin invitation revocation: %w", err)
 	}
 	defer tx.Rollback()
-	actorRole, err := membershipRole(ctx, tx, organizationID, actorUserID)
+	actorRole, err := membershipRoleForUpdate(ctx, tx, organizationID, actorUserID)
 	if err != nil || !actorRole.CanManageMembers() {
 		return ErrForbidden
+	}
+	var lockedInvitationID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id FROM invitations
+		WHERE organization_id = ? AND id = ? AND accepted_at IS NULL AND revoked_at IS NULL
+		FOR UPDATE
+	`, organizationID, invitationID).Scan(&lockedInvitationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidInvitation
+	}
+	if err != nil {
+		return fmt.Errorf("lock invitation: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE invitations
 		SET revoked_at = ?
 		WHERE id = ? AND organization_id = ? AND accepted_at IS NULL AND revoked_at IS NULL
-	`, service.now().UTC().Format(time.RFC3339), invitationID, organizationID)
+	`, formatDatabaseTime(service.now()), invitationID, organizationID)
 	if err != nil {
 		return fmt.Errorf("revoke invitation: %w", err)
 	}
@@ -292,16 +330,16 @@ func (service *CollaborationService) RemoveMember(ctx context.Context, actorUser
 		return err
 	}
 
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin member removal: %w", err)
 	}
 	defer tx.Rollback()
-	actorRole, err := membershipRole(ctx, tx, organizationID, actorUserID)
+	actorRole, err := membershipRoleForUpdate(ctx, tx, organizationID, actorUserID)
 	if err != nil || !actorRole.CanManageMembers() {
 		return ErrForbidden
 	}
-	targetRole, err := membershipRole(ctx, tx, organizationID, memberUserID)
+	targetRole, err := membershipRoleForUpdate(ctx, tx, organizationID, memberUserID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrMemberNotFound
 	}
@@ -338,7 +376,7 @@ func (service *CollaborationService) Team(ctx context.Context, actorUserID, orga
 		return Team{}, err
 	}
 
-	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 	if err != nil {
 		return Team{}, fmt.Errorf("begin team query: %w", err)
 	}
@@ -358,7 +396,7 @@ func (service *CollaborationService) Team(ctx context.Context, actorUserID, orga
 		JOIN users u ON u.id = m.user_id
 		WHERE m.organization_id = ?
 		ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'collaborator' THEN 2 ELSE 3 END,
-		         u.display_name COLLATE NOCASE
+		         u.display_name COLLATE utf8mb4_unicode_ci
 	`, organizationID)
 	if err != nil {
 		return Team{}, fmt.Errorf("list team members: %w", err)
@@ -385,9 +423,9 @@ func (service *CollaborationService) Team(ctx context.Context, actorUserID, orga
 		WHERE organization_id = ?
 		  AND accepted_at IS NULL
 		  AND revoked_at IS NULL
-		  AND unixepoch(expires_at) > ?
-		ORDER BY email COLLATE NOCASE
-	`, organizationID, service.now().UTC().Unix())
+		  AND expires_at > ?
+		ORDER BY email
+	`, organizationID, formatDatabaseTime(service.now()))
 	if err != nil {
 		return Team{}, fmt.Errorf("list pending invitations: %w", err)
 	}
@@ -423,6 +461,23 @@ func membershipRole(ctx context.Context, query interface {
 		WHERE m.organization_id = ? AND m.user_id = ? AND o.status = 'active'
 	`, organizationID, userID).Scan(&role)
 	return role, err
+}
+
+func membershipRoleForUpdate(ctx context.Context, tx *sql.Tx, organizationID, userID string) (Role, error) {
+	var role Role
+	err := tx.QueryRowContext(ctx, `
+		SELECT m.role
+		FROM memberships m
+		JOIN organizations o ON o.id = m.organization_id
+		WHERE m.organization_id = ? AND m.user_id = ? AND o.status = 'active'
+		FOR UPDATE
+	`, organizationID, userID).Scan(&role)
+	return role, err
+}
+
+func isDuplicateKey(err error) bool {
+	var mysqlError *mysql.MySQLError
+	return errors.As(err, &mysqlError) && mysqlError.Number == 1062
 }
 
 func invitationDigest(token string) ([]byte, error) {

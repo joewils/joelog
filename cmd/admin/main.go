@@ -25,52 +25,31 @@ func run(ctx context.Context, arguments []string) error {
 		return usageError()
 	}
 	switch arguments[0] {
-	case "backup":
+	case "migrate":
 		if len(arguments) != 1 {
 			return usageError()
 		}
-		cfg, manager, err := openManager(ctx)
+		manager, err := openManager(ctx, true)
 		if err != nil {
 			return err
 		}
 		defer manager.Close()
-		path, manifest, err := manager.CreateBackup(ctx, cfg.BackupDir)
-		if err != nil {
-			return err
-		}
-		return writeJSON(map[string]any{"backup_directory": path, "manifest": manifest})
-	case "verify-backup":
-		if len(arguments) != 2 {
-			return usageError()
-		}
-		manifest, err := database.VerifyBackup(ctx, arguments[1])
-		if err != nil {
-			return err
-		}
-		return writeJSON(manifest)
-	case "restore-backup":
-		if len(arguments) != 3 {
-			return usageError()
-		}
-		if err := database.RestoreBackup(ctx, arguments[1], arguments[2]); err != nil {
-			return err
-		}
-		return writeJSON(map[string]string{"restored_data_directory": arguments[2]})
+		return writeJSON(map[string]string{"status": "migrated"})
 	case "verify-audit":
 		if len(arguments) != 2 {
 			return usageError()
 		}
-		_, manager, err := openManager(ctx)
+		manager, err := openManager(ctx, false)
 		if err != nil {
 			return err
 		}
 		defer manager.Close()
-		store, err := manager.OpenTenant(ctx, arguments[1])
+		store, err := manager.ForOrganization(ctx, arguments[1])
 		if err != nil {
 			return err
 		}
 		defer store.Close()
-		count, err := auditlog.Verify(ctx, store.DB())
+		count, err := auditlog.Verify(ctx, store.DB(), store.OrganizationID())
 		if err != nil {
 			return err
 		}
@@ -80,17 +59,23 @@ func run(ctx context.Context, arguments []string) error {
 	}
 }
 
-func openManager(ctx context.Context) (config.Config, *database.Manager, error) {
+func openManager(ctx context.Context, migrate bool) (*database.MariaDBManager, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return config.Config{}, nil, err
+		return nil, err
 	}
 	openContext, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	manager, err := database.Open(openContext, database.Options{
-		DataDir: cfg.DatabaseDataDir, MaxTenantHandles: cfg.MaxTenantHandles, BusyTimeout: cfg.DatabaseBusyTime,
+	manager, err := database.OpenMariaDB(openContext, database.MariaDBOptions{
+		Address: cfg.MariaDBAddress, Database: cfg.MariaDBName,
+		Username: cfg.MariaDBUsername, Password: cfg.MariaDBPassword,
+		TLSMode: cfg.MariaDBTLSMode, TLSCAFile: cfg.MariaDBTLSCAFile, TLSServerName: cfg.MariaDBServerName,
+		ConnectTimeout: cfg.MariaDBConnectTime, ReadTimeout: cfg.MariaDBReadTime, WriteTimeout: cfg.MariaDBWriteTime,
+		MaxOpenConnections: cfg.MariaDBMaxOpen, MaxIdleConnections: cfg.MariaDBMaxIdle,
+		ConnectionMaxLifetime: cfg.MariaDBMaxLifetime,
+		Migrate:               migrate,
 	})
-	return cfg, manager, err
+	return manager, err
 }
 
 func writeJSON(value any) error {
@@ -100,5 +85,5 @@ func writeJSON(value any) error {
 }
 
 func usageError() error {
-	return errors.New("usage: joeffl-admin backup | verify-backup <directory> | restore-backup <directory> <new-data-directory> | verify-audit <organization-id>")
+	return errors.New("usage: joeffl-admin migrate | verify-audit <organization-id>")
 }

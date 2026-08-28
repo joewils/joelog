@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -50,12 +51,18 @@ func (repository *Repository) CreateUser(ctx context.Context, input CreateUserIn
 		return User{}, fmt.Errorf("generate user ID: %w", err)
 	}
 
-	user := User{ID: id.String(), Email: email, DisplayName: displayName}
-	err = repository.db.QueryRowContext(ctx, `
-		INSERT INTO users (id, email, display_name)
-		VALUES (?, ?, ?)
-		RETURNING email_verified_at, created_at, updated_at
-	`, user.ID, user.Email, user.DisplayName).Scan(&user.EmailVerifiedAt, &user.CreatedAt, &user.UpdatedAt)
+	now := formatDatabaseTime(time.Now())
+	user := User{
+		ID:          id.String(),
+		Email:       email,
+		DisplayName: displayName,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	_, err = repository.db.ExecContext(ctx, `
+		INSERT INTO users (id, email, display_name, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, user.ID, user.Email, user.DisplayName, user.CreatedAt, user.UpdatedAt)
 	if err != nil {
 		return User{}, fmt.Errorf("create user: %w", err)
 	}
@@ -72,7 +79,7 @@ func (repository *Repository) UserByEmail(ctx context.Context, email string) (Us
 	err = repository.db.QueryRowContext(ctx, `
 		SELECT id, email, display_name, email_verified_at, created_at, updated_at
 		FROM users
-		WHERE email = ? COLLATE NOCASE
+		WHERE email = ?
 	`, normalizedEmail).Scan(
 		&user.ID,
 		&user.Email,
@@ -88,6 +95,10 @@ func (repository *Repository) UserByEmail(ctx context.Context, email string) (Us
 		return User{}, fmt.Errorf("find user by email: %w", err)
 	}
 	return user, nil
+}
+
+func formatDatabaseTime(value time.Time) string {
+	return value.UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
 func normalizeEmail(value string) (string, error) {

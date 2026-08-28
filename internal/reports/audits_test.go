@@ -61,8 +61,12 @@ func TestPhysicalInventoryAuditSnapshotsTracksAndLocksResults(t *testing.T) {
 	if err := fixture.service.MarkAuditItemFound(context.Background(), audit.ID, fixture.records[1].ID); !errors.Is(err, ErrAuditClosed) {
 		t.Fatalf("expected completed audit denial, got %v", err)
 	}
-	if _, err := fixture.store.DB().Exec(`UPDATE inventory_audit_items SET result = 'found' WHERE audit_id = ?`, audit.ID); err == nil {
-		t.Fatal("expected SQLite to reject completed audit mutation")
+	if _, err := fixture.store.DB().Exec(`
+		UPDATE inventory_audit_items
+		SET result = 'found'
+		WHERE organization_id = ? AND audit_id = ?
+	`, fixture.store.OrganizationID(), audit.ID); err == nil {
+		t.Fatal("expected MariaDB to reject completed audit mutation")
 	}
 	if len(completed.Items) != 2 || completed.Items[1].Result != "not_located" {
 		t.Fatalf("expected fixed snapshot with unresolved item closed, got %#v", completed.Items)

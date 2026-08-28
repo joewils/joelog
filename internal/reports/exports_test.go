@@ -79,11 +79,19 @@ func TestQueuedExportsReconcileWithCurrentRecordsAndLockArtifacts(t *testing.T) 
 				t.Fatalf("stored %s digest does not match content", format)
 			}
 			assertExportReconciles(t, format, artifact.Content, corrected.ID)
-			if _, err := fixture.store.DB().Exec(`UPDATE report_runs SET filename = 'mutated' WHERE id = ?`, run.ID); err == nil {
-				t.Fatal("expected SQLite to reject completed artifact mutation")
+			if _, err := fixture.store.DB().Exec(`
+				UPDATE report_runs
+				SET filename = 'mutated'
+				WHERE organization_id = ? AND id = ?
+			`, fixture.store.OrganizationID(), run.ID); err == nil {
+				t.Fatal("expected MariaDB to reject completed artifact mutation")
 			}
 			var jobStatus string
-			if err := fixture.store.DB().QueryRow(`SELECT status FROM jobs WHERE id = ?`, run.ID).Scan(&jobStatus); err != nil || jobStatus != "completed" {
+			if err := fixture.store.DB().QueryRow(`
+				SELECT status
+				FROM jobs
+				WHERE organization_id = ? AND id = ?
+			`, fixture.store.OrganizationID(), run.ID).Scan(&jobStatus); err != nil || jobStatus != "completed" {
 				t.Fatalf("expected completed report job, status=%q error=%v", jobStatus, err)
 			}
 		})

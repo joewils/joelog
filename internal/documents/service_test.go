@@ -3,13 +3,12 @@ package documents
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 	"github.com/joewils/joeffl/internal/platform/malware"
 )
 
@@ -41,7 +40,7 @@ func (objects *memoryObjects) Delete(_ context.Context, key string) error {
 }
 
 type documentsFixture struct {
-	manager *platformdb.Manager
+	manager *platformdb.MariaDBManager
 	store   *platformdb.TenantStore
 	objects *memoryObjects
 	service *Service
@@ -69,13 +68,13 @@ func TestUploadScansPublishesAuditsAndDownloads(t *testing.T) {
 		t.Fatalf("download document: artifact=%#v error=%v", artifact, err)
 	}
 	var auditCount int
-	if err := fixture.store.DB().QueryRow(`SELECT COUNT(*) FROM audit_events WHERE subject_id = ?`, document.ID).Scan(&auditCount); err != nil || auditCount != 2 {
+	if err := fixture.store.DB().QueryRow(`SELECT COUNT(*) FROM audit_events WHERE organization_id = ? AND subject_id = ?`, fixture.store.OrganizationID(), document.ID).Scan(&auditCount); err != nil || auditCount != 2 {
 		t.Fatalf("expected upload and download audits, count=%d error=%v", auditCount, err)
 	}
-	if _, err := fixture.store.DB().Exec(`UPDATE documents SET byte_size = byte_size + 1 WHERE id = ?`, document.ID); err == nil {
+	if _, err := fixture.store.DB().Exec(`UPDATE documents SET byte_size = byte_size + 1 WHERE organization_id = ? AND id = ?`, fixture.store.OrganizationID(), document.ID); err == nil {
 		t.Fatal("expected immutable document metadata trigger")
 	}
-	if _, err := fixture.store.DB().Exec(`DELETE FROM documents WHERE id = ?`, document.ID); err == nil {
+	if _, err := fixture.store.DB().Exec(`DELETE FROM documents WHERE organization_id = ? AND id = ?`, fixture.store.OrganizationID(), document.ID); err == nil {
 		t.Fatal("expected document deletion trigger")
 	}
 }
@@ -119,7 +118,7 @@ func TestDocumentRolesIntegrityAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected tamper detection, got %v", err)
 	}
 
-	other := newDocumentsFixture(t, "018f47f0-7b5a-7c36-a9a1-ec295b719399")
+	other := newDocumentsFixtureWithManager(t, fixture.manager, "018f47f0-7b5a-7c36-a9a1-ec295b719399")
 	other.objects = fixture.objects
 	other.service, _ = NewService(other.store, other.objects, malware.DevelopmentScanner{}, documentsOwnerID, organizations.RoleOwner)
 	if _, err := other.service.Download(context.Background(), document.ID); !errors.Is(err, ErrNotFound) {
@@ -129,13 +128,11 @@ func TestDocumentRolesIntegrityAndTenantIsolation(t *testing.T) {
 
 func newDocumentsFixture(t *testing.T, organizationID string) documentsFixture {
 	t.Helper()
-	manager, err := platformdb.Open(context.Background(), platformdb.Options{
-		DataDir: filepath.Join(t.TempDir(), "data"), MaxTenantHandles: 2, BusyTimeout: time.Second,
-	})
-	if err != nil {
-		t.Fatalf("open database manager: %v", err)
-	}
-	t.Cleanup(func() { _ = manager.Close() })
+	return newDocumentsFixtureWithManager(t, dbtest.OpenMariaDB(t), organizationID)
+}
+
+func newDocumentsFixtureWithManager(t *testing.T, manager *platformdb.MariaDBManager, organizationID string) documentsFixture {
+	t.Helper()
 	if _, err := manager.Control().Exec(`
 		INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, 'Document Test', 'active')
 	`, organizationID, "documents-"+organizationID[len(organizationID)-4:]); err != nil {

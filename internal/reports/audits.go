@@ -60,47 +60,63 @@ func (service *Service) CreateInventoryAudit(ctx context.Context, displayName, b
 	if err != nil {
 		return InventoryAuditDetail{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("begin inventory audit: %w", err)
 	}
 	defer tx.Rollback()
 	var bookName string
-	if err := tx.QueryRowContext(ctx, `SELECT display_name FROM bound_books WHERE id = ? AND status = 'active'`, bookID).Scan(&bookName); err != nil {
+	if err := tx.QueryRowContext(ctx, `
+		SELECT display_name
+		FROM bound_books
+		WHERE organization_id = ? AND id = ? AND status = 'active'
+	`, organizationID, bookID).Scan(&bookName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return InventoryAuditDetail{}, errors.New("active bound book not found")
 		}
 		return InventoryAuditDetail{}, fmt.Errorf("load audit bound book: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO inventory_audits (id, display_name, book_id, created_by_user_id)
-		VALUES (?, ?, ?, ?)
-	`, auditID, displayName, bookID, service.actorID); err != nil {
+		INSERT INTO inventory_audits (organization_id, id, display_name, book_id, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?)
+	`, organizationID, auditID, displayName, bookID, service.actorID); err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("create inventory audit: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `
-		WITH RECURSIVE location_paths(id, path) AS (
-			SELECT id, name FROM storage_locations WHERE parent_id IS NULL
-			UNION ALL
-			SELECT children.id, location_paths.path || ' / ' || children.name
-			FROM storage_locations children
-			JOIN location_paths ON location_paths.id = children.parent_id
-		)
 		INSERT INTO inventory_audit_items (
-			audit_id, firearm_id, expected_version, record_number, serial_number, manufacturer, model,
+			organization_id, audit_id, firearm_id, expected_version, record_number, serial_number, manufacturer, model,
 			expected_possession_status, expected_location_path
 		)
-		SELECT ?, records.id, records.current_version, records.record_number,
+		WITH RECURSIVE location_paths(organization_id, id, path) AS (
+			SELECT organization_id, id, name
+			FROM storage_locations
+			WHERE organization_id = ? AND parent_id IS NULL
+			UNION ALL
+			SELECT children.organization_id, children.id, CONCAT(location_paths.path, ' / ', children.name)
+			FROM storage_locations children
+			JOIN location_paths
+			  ON location_paths.organization_id = children.organization_id
+			 AND location_paths.id = children.parent_id
+			WHERE children.organization_id = ?
+		)
+		SELECT ?, ?, records.id, records.current_version, records.record_number,
 		       versions.serial_number, versions.manufacturer, versions.model,
 		       possession.status, COALESCE(location_paths.path, '')
 		FROM firearm_records records
 		JOIN firearm_record_versions versions
-		  ON versions.firearm_id = records.id AND versions.version = records.current_version
-		JOIN firearm_possession_states possession ON possession.firearm_id = records.id
-		LEFT JOIN location_paths ON location_paths.id = possession.current_location_id
-		WHERE records.book_id = ? AND records.status = 'on_hand'
+		  ON versions.organization_id = records.organization_id
+		 AND versions.firearm_id = records.id
+		 AND versions.version = records.current_version
+		JOIN firearm_possession_states possession
+		  ON possession.organization_id = records.organization_id
+		 AND possession.firearm_id = records.id
+		LEFT JOIN location_paths
+		  ON location_paths.organization_id = possession.organization_id
+		 AND location_paths.id = possession.current_location_id
+		WHERE records.organization_id = ? AND records.book_id = ? AND records.status = 'on_hand'
 		ORDER BY records.record_number
-	`, auditID, bookID)
+	`, organizationID, organizationID, organizationID, auditID, organizationID, bookID)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("snapshot inventory audit: %w", err)
 	}
@@ -139,19 +155,20 @@ func (service *Service) ResetAuditItem(ctx context.Context, auditID, firearmID s
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin audit item reset: %w", err)
 	}
 	defer tx.Rollback()
-	if err := requireOpenAudit(ctx, tx, auditID); err != nil {
+	if err := service.requireOpenAudit(ctx, tx, auditID); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE inventory_audit_items
 		SET result = 'pending', note = NULL, checked_by_user_id = NULL, checked_at = NULL
-		WHERE audit_id = ? AND firearm_id = ?
-	`, auditID, firearmID)
+		WHERE organization_id = ? AND audit_id = ? AND firearm_id = ?
+	`, organizationID, auditID, firearmID)
 	if err != nil {
 		return fmt.Errorf("reset audit item: %w", err)
 	}
@@ -172,27 +189,28 @@ func (service *Service) CompleteInventoryAudit(ctx context.Context, auditID stri
 	if err != nil {
 		return InventoryAuditDetail{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("begin inventory audit completion: %w", err)
 	}
 	defer tx.Rollback()
-	if err := requireOpenAudit(ctx, tx, auditID); err != nil {
+	if err := service.requireOpenAudit(ctx, tx, auditID); err != nil {
 		return InventoryAuditDetail{}, err
 	}
 	completedAt := service.now().UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE inventory_audit_items
 		SET result = 'not_located', checked_by_user_id = ?, checked_at = ?
-		WHERE audit_id = ? AND result = 'pending'
-	`, service.actorID, completedAt, auditID); err != nil {
+		WHERE organization_id = ? AND audit_id = ? AND result = 'pending'
+	`, service.actorID, completedAt, organizationID, auditID); err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("close pending audit items: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE inventory_audits
 		SET status = 'completed', completed_by_user_id = ?, completed_at = ?
-		WHERE id = ? AND status = 'open'
-	`, service.actorID, completedAt, auditID)
+		WHERE organization_id = ? AND id = ? AND status = 'open'
+	`, service.actorID, completedAt, organizationID, auditID)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("complete inventory audit: %w", err)
 	}
@@ -201,9 +219,11 @@ func (service *Service) CompleteInventoryAudit(ctx context.Context, auditID stri
 	}
 	var found, missing int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FILTER (WHERE result = 'found'), COUNT(*) FILTER (WHERE result = 'not_located')
-		FROM inventory_audit_items WHERE audit_id = ?
-	`, auditID).Scan(&found, &missing); err != nil {
+		SELECT COALESCE(SUM(CASE WHEN result = 'found' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN result = 'not_located' THEN 1 ELSE 0 END), 0)
+		FROM inventory_audit_items
+		WHERE organization_id = ? AND audit_id = ?
+	`, organizationID, auditID).Scan(&found, &missing); err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("summarize completed inventory audit: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "inventory_audit.completed", "inventory_audit", auditID, map[string]any{
@@ -221,7 +241,11 @@ func (service *Service) ListInventoryAudits(ctx context.Context) ([]InventoryAud
 	if service.role == organizations.RoleInspector {
 		return nil, ErrForbidden
 	}
-	rows, err := service.store.DB().QueryContext(ctx, auditSelect+` GROUP BY audits.id ORDER BY audits.created_at DESC, audits.id DESC`)
+	rows, err := service.store.DB().QueryContext(ctx, auditSelect+`
+		WHERE audits.organization_id = ?
+	`+auditGroupBy+`
+		ORDER BY audits.created_at DESC, audits.id DESC
+	`, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list inventory audits: %w", err)
 	}
@@ -246,7 +270,10 @@ func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) 
 		return InventoryAuditDetail{}, err
 	}
 	var detail InventoryAuditDetail
-	if err := scanInventoryAudit(service.store.DB().QueryRowContext(ctx, auditSelect+` WHERE audits.id = ? GROUP BY audits.id`, auditID), &detail.InventoryAudit); err != nil {
+	organizationID := service.store.OrganizationID()
+	if err := scanInventoryAudit(service.store.DB().QueryRowContext(ctx, auditSelect+`
+		WHERE audits.organization_id = ? AND audits.id = ?
+	`+auditGroupBy, organizationID, auditID), &detail.InventoryAudit); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return InventoryAuditDetail{}, ErrAuditNotFound
 		}
@@ -256,9 +283,10 @@ func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) 
 		SELECT firearm_id, expected_version, record_number, serial_number, manufacturer, model,
 		       expected_possession_status, expected_location_path,
 		       result, COALESCE(note, ''), COALESCE(checked_at, '')
-		FROM inventory_audit_items WHERE audit_id = ?
+		FROM inventory_audit_items
+		WHERE organization_id = ? AND audit_id = ?
 		ORDER BY record_number, firearm_id
-	`, auditID)
+	`, organizationID, auditID)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("load inventory audit items: %w", err)
 	}
@@ -283,20 +311,21 @@ func (service *Service) setAuditItemResult(ctx context.Context, auditID, firearm
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin audit item check: %w", err)
 	}
 	defer tx.Rollback()
-	if err := requireOpenAudit(ctx, tx, auditID); err != nil {
+	if err := service.requireOpenAudit(ctx, tx, auditID); err != nil {
 		return err
 	}
 	checkedAt := service.now().UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
 	update, err := tx.ExecContext(ctx, `
 		UPDATE inventory_audit_items
 		SET result = ?, note = NULLIF(?, ''), checked_by_user_id = ?, checked_at = ?
-		WHERE audit_id = ? AND firearm_id = ?
-	`, result, note, service.actorID, checkedAt, auditID, firearmID)
+		WHERE organization_id = ? AND audit_id = ? AND firearm_id = ?
+	`, result, note, service.actorID, checkedAt, organizationID, auditID, firearmID)
 	if err != nil {
 		return fmt.Errorf("check audit item: %w", err)
 	}
@@ -309,9 +338,14 @@ func (service *Service) setAuditItemResult(ctx context.Context, auditID, firearm
 	return tx.Commit()
 }
 
-func requireOpenAudit(ctx context.Context, tx *sql.Tx, auditID string) error {
+func (service *Service) requireOpenAudit(ctx context.Context, tx *sql.Tx, auditID string) error {
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM inventory_audits WHERE id = ?`, auditID).Scan(&status); err != nil {
+	if err := tx.QueryRowContext(ctx, `
+		SELECT status
+		FROM inventory_audits
+		WHERE organization_id = ? AND id = ?
+		FOR UPDATE
+	`, service.store.OrganizationID(), auditID).Scan(&status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuditNotFound
 		}
@@ -345,13 +379,22 @@ func newUUID() (string, error) {
 
 var auditSelect = `
 	SELECT audits.id, audits.display_name, audits.book_id, books.display_name, audits.status,
-	       COUNT(items.firearm_id) FILTER (WHERE items.result = 'pending'),
-	       COUNT(items.firearm_id) FILTER (WHERE items.result = 'found'),
-	       COUNT(items.firearm_id) FILTER (WHERE items.result = 'not_located'),
+	       COALESCE(SUM(CASE WHEN items.result = 'pending' THEN 1 ELSE 0 END), 0),
+	       COALESCE(SUM(CASE WHEN items.result = 'found' THEN 1 ELSE 0 END), 0),
+	       COALESCE(SUM(CASE WHEN items.result = 'not_located' THEN 1 ELSE 0 END), 0),
 	       COUNT(items.firearm_id), audits.created_at, COALESCE(audits.completed_at, '')
 	FROM inventory_audits audits
-	JOIN bound_books books ON books.id = audits.book_id
-	LEFT JOIN inventory_audit_items items ON items.audit_id = audits.id
+	JOIN bound_books books
+	  ON books.organization_id = audits.organization_id
+	 AND books.id = audits.book_id
+	LEFT JOIN inventory_audit_items items
+	  ON items.organization_id = audits.organization_id
+	 AND items.audit_id = audits.id
+`
+
+var auditGroupBy = `
+	GROUP BY audits.organization_id, audits.id, audits.display_name, audits.book_id, books.display_name,
+	         audits.status, audits.created_at, audits.completed_at
 `
 
 type auditScanner interface{ Scan(...any) error }

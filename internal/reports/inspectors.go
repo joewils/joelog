@@ -77,27 +77,35 @@ func (service *Service) CreateInspectorGrant(ctx context.Context, input Inspecto
 	if err != nil {
 		return InspectorGrant{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return InspectorGrant{}, fmt.Errorf("begin inspector grant: %w", err)
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO inspector_grants (id, inspector_user_id, starts_at, expires_at, created_by_user_id)
-		VALUES (?, ?, ?, ?, ?)
-	`, grantID, inspectorID, startsAt.Format(time.RFC3339Nano), expiresAt.Format(time.RFC3339Nano), service.actorID); err != nil {
+		INSERT INTO inspector_grants (organization_id, id, inspector_user_id, starts_at, expires_at, created_by_user_id)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, organizationID, grantID, inspectorID, startsAt.Format(time.RFC3339Nano), expiresAt.Format(time.RFC3339Nano), service.actorID); err != nil {
 		return InspectorGrant{}, fmt.Errorf("create inspector grant: %w", err)
 	}
 	bookNames := make([]string, 0, len(bookIDs))
 	for _, bookID := range bookIDs {
 		var bookName string
-		if err := tx.QueryRowContext(ctx, `SELECT display_name FROM bound_books WHERE id = ?`, bookID).Scan(&bookName); err != nil {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT display_name
+			FROM bound_books
+			WHERE organization_id = ? AND id = ?
+		`, organizationID, bookID).Scan(&bookName); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return InspectorGrant{}, errors.New("inspector grant bound book not found")
 			}
 			return InspectorGrant{}, fmt.Errorf("load inspector grant book: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO inspector_grant_books (grant_id, book_id) VALUES (?, ?)`, grantID, bookID); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO inspector_grant_books (organization_id, grant_id, book_id)
+			VALUES (?, ?, ?)
+		`, organizationID, grantID, bookID); err != nil {
 			return InspectorGrant{}, fmt.Errorf("scope inspector grant: %w", err)
 		}
 		bookNames = append(bookNames, bookName)
@@ -122,13 +130,18 @@ func (service *Service) RevokeInspectorGrant(ctx context.Context, grantID string
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	organizationID := service.store.OrganizationID()
+	tx, err := service.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin inspector grant revocation: %w", err)
 	}
 	defer tx.Rollback()
 	revokedAt := service.now().UTC().Format(time.RFC3339Nano)
-	result, err := tx.ExecContext(ctx, `UPDATE inspector_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, revokedAt, grantID)
+	result, err := tx.ExecContext(ctx, `
+		UPDATE inspector_grants
+		SET revoked_at = ?
+		WHERE organization_id = ? AND id = ? AND revoked_at IS NULL
+	`, revokedAt, organizationID, grantID)
 	if err != nil {
 		return fmt.Errorf("revoke inspector grant: %w", err)
 	}
@@ -149,10 +162,15 @@ func (service *Service) ListInspectorGrants(ctx context.Context) ([]InspectorGra
 		SELECT grants.id, grants.inspector_user_id, grants.starts_at, grants.expires_at,
 		       COALESCE(grants.revoked_at, ''), books.id, books.display_name
 		FROM inspector_grants grants
-		JOIN inspector_grant_books scope ON scope.grant_id = grants.id
-		JOIN bound_books books ON books.id = scope.book_id
-		ORDER BY grants.created_at DESC, grants.id DESC, books.display_name COLLATE NOCASE
-	`)
+		JOIN inspector_grant_books scope
+		  ON scope.organization_id = grants.organization_id
+		 AND scope.grant_id = grants.id
+		JOIN bound_books books
+		  ON books.organization_id = scope.organization_id
+		 AND books.id = scope.book_id
+		WHERE grants.organization_id = ?
+		ORDER BY grants.created_at DESC, grants.id DESC, books.display_name COLLATE utf8mb4_unicode_ci
+	`, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list inspector grants: %w", err)
 	}
@@ -205,9 +223,9 @@ func (service *Service) FindInspectorRecord(ctx context.Context, barcodeOrSerial
 func (service *Service) queryInspectorRecords(ctx context.Context, value string, exact bool) ([]InspectorRecord, error) {
 	now := service.now().UTC().Format(time.RFC3339Nano)
 	filter := ""
-	args := []any{service.actorID, now, now}
+	args := []any{service.store.OrganizationID(), service.actorID, now, now}
 	if exact {
-		filter = ` AND (records.id = ? OR versions.serial_number = ? COLLATE NOCASE)`
+		filter = ` AND (records.id = ? OR versions.serial_number = ? COLLATE utf8mb4_unicode_ci)`
 		args = append(args, value, value)
 	}
 	rows, err := service.store.DB().QueryContext(ctx, `
@@ -215,14 +233,25 @@ func (service *Service) queryInspectorRecords(ctx context.Context, value string,
 		       versions.serial_number, versions.manufacturer, versions.model, versions.caliber,
 		       versions.firearm_type, versions.acquisition_date, COALESCE(versions.disposition_date, '')
 		FROM inspector_grants grants
-		JOIN inspector_grant_books scope ON scope.grant_id = grants.id
-		JOIN firearm_records records ON records.book_id = scope.book_id
-		JOIN bound_books books ON books.id = records.book_id
+		JOIN inspector_grant_books scope
+		  ON scope.organization_id = grants.organization_id
+		 AND scope.grant_id = grants.id
+		JOIN firearm_records records
+		  ON records.organization_id = scope.organization_id
+		 AND records.book_id = scope.book_id
+		JOIN bound_books books
+		  ON books.organization_id = records.organization_id
+		 AND books.id = records.book_id
 		JOIN firearm_record_versions versions
-		  ON versions.firearm_id = records.id AND versions.version = records.current_version
-		WHERE grants.inspector_user_id = ? AND grants.revoked_at IS NULL
-		  AND unixepoch(grants.starts_at) <= unixepoch(?) AND unixepoch(grants.expires_at) > unixepoch(?)
-	`+filter+` ORDER BY books.display_name COLLATE NOCASE, records.record_number`, args...)
+		  ON versions.organization_id = records.organization_id
+		 AND versions.firearm_id = records.id
+		 AND versions.version = records.current_version
+		WHERE grants.organization_id = ? AND grants.inspector_user_id = ? AND grants.revoked_at IS NULL
+		  AND CAST(REPLACE(REPLACE(grants.starts_at, 'T', ' '), 'Z', '') AS DATETIME(6))
+		      <= CAST(REPLACE(REPLACE(?, 'T', ' '), 'Z', '') AS DATETIME(6))
+		  AND CAST(REPLACE(REPLACE(grants.expires_at, 'T', ' '), 'Z', '') AS DATETIME(6))
+		      > CAST(REPLACE(REPLACE(?, 'T', ' '), 'Z', '') AS DATETIME(6))
+	`+filter+` ORDER BY books.display_name COLLATE utf8mb4_unicode_ci, records.record_number`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query inspector inventory: %w", err)
 	}
@@ -243,10 +272,14 @@ func (service *Service) queryInspectorRecords(ctx context.Context, value string,
 	if len(records) == 0 && !exact {
 		var grants int
 		if err := service.store.DB().QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM inspector_grants
-			WHERE inspector_user_id = ? AND revoked_at IS NULL
-			  AND unixepoch(starts_at) <= unixepoch(?) AND unixepoch(expires_at) > unixepoch(?)
-		`, service.actorID, now, now).Scan(&grants); err != nil {
+			SELECT COUNT(*)
+			FROM inspector_grants
+			WHERE organization_id = ? AND inspector_user_id = ? AND revoked_at IS NULL
+			  AND CAST(REPLACE(REPLACE(starts_at, 'T', ' '), 'Z', '') AS DATETIME(6))
+			      <= CAST(REPLACE(REPLACE(?, 'T', ' '), 'Z', '') AS DATETIME(6))
+			  AND CAST(REPLACE(REPLACE(expires_at, 'T', ' '), 'Z', '') AS DATETIME(6))
+			      > CAST(REPLACE(REPLACE(?, 'T', ' '), 'Z', '') AS DATETIME(6))
+		`, service.store.OrganizationID(), service.actorID, now, now).Scan(&grants); err != nil {
 			return nil, fmt.Errorf("check active inspector grant: %w", err)
 		}
 		if grants == 0 {

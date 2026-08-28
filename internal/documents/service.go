@@ -111,7 +111,7 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 		return Document{}, errors.New("declared document type does not match its content")
 	}
 	var firearmExists int
-	if err := service.store.DB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM firearm_records WHERE id = ?)`, firearmID).Scan(&firearmExists); err != nil {
+	if err := service.store.DB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM firearm_records WHERE organization_id = ? AND id = ?)`, service.store.OrganizationID(), firearmID).Scan(&firearmExists); err != nil {
 		return Document{}, fmt.Errorf("check document firearm: %w", err)
 	}
 	if firearmExists != 1 {
@@ -147,21 +147,23 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 			_ = service.objects.Delete(context.Background(), document.StorageKey)
 		}
 	}()
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Document{}, fmt.Errorf("begin document upload: %w", err)
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO documents (
-			id, firearm_id, original_filename, content_type, byte_size, content_sha256,
+			organization_id, id, firearm_id, original_filename, content_type, byte_size, content_sha256,
 			storage_key, scan_engine, scan_result, uploaded_by_user_id, retention_until
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'clean', ?, ?)
-		RETURNING created_at
-	`, document.ID, document.FirearmID, document.Filename, document.ContentType, document.ByteSize,
-		digest[:], document.StorageKey, document.ScanEngine, document.UploadedBy, document.RetentionUntil).Scan(&document.CreatedAt)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'clean', ?, ?)
+	`, service.store.OrganizationID(), document.ID, document.FirearmID, document.Filename, document.ContentType, document.ByteSize,
+		digest[:], document.StorageKey, document.ScanEngine, document.UploadedBy, document.RetentionUntil)
 	if err != nil {
 		return Document{}, fmt.Errorf("create document metadata: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT created_at FROM documents WHERE organization_id = ? AND id = ?`, service.store.OrganizationID(), document.ID).Scan(&document.CreatedAt); err != nil {
+		return Document{}, fmt.Errorf("load document creation time: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "document.uploaded", document.ID, map[string]any{
 		"firearm_id": document.FirearmID, "content_type": document.ContentType, "byte_size": document.ByteSize,
@@ -184,7 +186,7 @@ func (service *Service) ListForFirearm(ctx context.Context, firearmID string) ([
 	if err != nil {
 		return nil, err
 	}
-	rows, err := service.store.DB().QueryContext(ctx, documentSelect+` WHERE firearm_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC`, firearmID)
+	rows, err := service.store.DB().QueryContext(ctx, documentSelect+` WHERE organization_id = ? AND firearm_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC`, service.store.OrganizationID(), firearmID)
 	if err != nil {
 		return nil, fmt.Errorf("list firearm documents: %w", err)
 	}
@@ -209,7 +211,7 @@ func (service *Service) Download(ctx context.Context, documentID string) (Artifa
 		return Artifact{}, err
 	}
 	var document Document
-	err = scanDocument(service.store.DB().QueryRowContext(ctx, documentSelect+` WHERE id = ? AND deleted_at IS NULL`, documentID), &document)
+	err = scanDocument(service.store.DB().QueryRowContext(ctx, documentSelect+` WHERE organization_id = ? AND id = ? AND deleted_at IS NULL`, service.store.OrganizationID(), documentID), &document)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Artifact{}, ErrNotFound
 	}
@@ -224,7 +226,7 @@ func (service *Service) Download(ctx context.Context, documentID string) (Artifa
 	if int64(len(content)) != document.ByteSize || hex.EncodeToString(digest[:]) != document.SHA256 {
 		return Artifact{}, ErrIntegrity
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Artifact{}, fmt.Errorf("begin document download audit: %w", err)
 	}
@@ -246,13 +248,13 @@ func (service *Service) DeleteExpired(ctx context.Context, documentID string) er
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin document deletion: %w", err)
 	}
 	defer tx.Rollback()
 	var storageKey, retentionUntil string
-	if err := tx.QueryRowContext(ctx, `SELECT storage_key, retention_until FROM documents WHERE id = ? AND deleted_at IS NULL`, documentID).Scan(&storageKey, &retentionUntil); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT storage_key, retention_until FROM documents WHERE organization_id = ? AND id = ? AND deleted_at IS NULL`, service.store.OrganizationID(), documentID).Scan(&storageKey, &retentionUntil); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return fmt.Errorf("load retained document: %w", err)
@@ -265,7 +267,7 @@ func (service *Service) DeleteExpired(ctx context.Context, documentID string) er
 		return ErrRetentionActive
 	}
 	deletedAt := service.now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, `UPDATE documents SET deleted_at = ?, deleted_by_user_id = ? WHERE id = ?`, deletedAt, service.actorID, documentID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE documents SET deleted_at = ?, deleted_by_user_id = ? WHERE organization_id = ? AND id = ?`, deletedAt, service.actorID, service.store.OrganizationID(), documentID); err != nil {
 		return fmt.Errorf("tombstone document: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "document.deleted", documentID, map[string]any{"deleted_at": deletedAt}); err != nil {
@@ -303,7 +305,7 @@ func scanDocument(row rowScanner, document *Document) error {
 
 func (service *Service) appendAudit(ctx context.Context, tx *sql.Tx, action, documentID string, payload any) error {
 	return auditlog.Append(ctx, tx, auditlog.Entry{
-		ActorUserID: service.actorID, Action: action, SubjectType: "document", SubjectID: documentID,
+		OrganizationID: service.store.OrganizationID(), ActorUserID: service.actorID, Action: action, SubjectType: "document", SubjectID: documentID,
 		Payload: payload, OccurredAt: service.now(),
 	})
 }

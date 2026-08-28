@@ -3,12 +3,11 @@ package inventory
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
 const (
@@ -62,11 +61,11 @@ func TestCreateAndListLicenseWithBoundBookAndAuditChain(t *testing.T) {
 		t.Fatalf("expected license and book, got %#v", licenses)
 	}
 	var sequence int64
-	if err := store.DB().QueryRow(`SELECT next_record_number FROM book_sequences WHERE book_id = ?`, book.ID).Scan(&sequence); err != nil || sequence != 1 {
+	if err := store.DB().QueryRow(`SELECT next_record_number FROM book_sequences WHERE organization_id = ? AND book_id = ?`, firstOrganizationID, book.ID).Scan(&sequence); err != nil || sequence != 1 {
 		t.Fatalf("expected sequence 1, value=%d error=%v", sequence, err)
 	}
 	var events, linkedEvents int
-	if err := store.DB().QueryRow(`SELECT COUNT(*), COUNT(previous_hash) FROM audit_events`).Scan(&events, &linkedEvents); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*), COUNT(previous_hash) FROM audit_events WHERE organization_id = ?`, firstOrganizationID).Scan(&events, &linkedEvents); err != nil {
 		t.Fatalf("count audit events: %v", err)
 	}
 	if events != 2 || linkedEvents != 1 {
@@ -101,7 +100,7 @@ func TestBootstrapPersonalCollectionCreatesReadyBook(t *testing.T) {
 		t.Fatalf("expected one bootstrapped profile and book, got %#v", licenses)
 	}
 	var events, linkedEvents int
-	if err := store.DB().QueryRow(`SELECT COUNT(*), COUNT(previous_hash) FROM audit_events`).Scan(&events, &linkedEvents); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*), COUNT(previous_hash) FROM audit_events WHERE organization_id = ?`, firstOrganizationID).Scan(&events, &linkedEvents); err != nil {
 		t.Fatalf("count bootstrap audit events: %v", err)
 	}
 	if events != 2 || linkedEvents != 1 {
@@ -132,7 +131,7 @@ func TestInventoryWritesRequireRoleAndValidTenantRecords(t *testing.T) {
 	}
 }
 
-func TestTenantBoundInventoryCannotCrossFiles(t *testing.T) {
+func TestSharedSchemaInventoryCannotCrossOrganizations(t *testing.T) {
 	manager := inventoryTestManager(t)
 	first := provisionInventoryTenant(t, manager, firstOrganizationID, "first")
 	defer first.Close()
@@ -148,25 +147,16 @@ func TestTenantBoundInventoryCannotCrossFiles(t *testing.T) {
 		t.Fatalf("list second tenant: %v", err)
 	}
 	if len(secondLicenses) != 0 {
-		t.Fatalf("expected physically isolated second tenant, got %#v", secondLicenses)
+		t.Fatalf("expected organization-scoped second inventory, got %#v", secondLicenses)
 	}
 }
 
-func inventoryTestManager(t *testing.T) *platformdb.Manager {
+func inventoryTestManager(t *testing.T) *platformdb.MariaDBManager {
 	t.Helper()
-	manager, err := platformdb.Open(context.Background(), platformdb.Options{
-		DataDir:          filepath.Join(t.TempDir(), "data"),
-		MaxTenantHandles: 4,
-		BusyTimeout:      time.Second,
-	})
-	if err != nil {
-		t.Fatalf("open inventory test manager: %v", err)
-	}
-	t.Cleanup(func() { _ = manager.Close() })
-	return manager
+	return dbtest.OpenMariaDB(t)
 }
 
-func provisionInventoryTenant(t *testing.T, manager *platformdb.Manager, organizationID, slug string) *platformdb.TenantStore {
+func provisionInventoryTenant(t *testing.T, manager *platformdb.MariaDBManager, organizationID, slug string) *platformdb.TenantStore {
 	t.Helper()
 	if _, err := manager.Control().Exec(`
 		INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, ?, 'active')

@@ -3,6 +3,9 @@ package inventory
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
+	"sync"
 	"testing"
 
 	"github.com/joewils/joeffl/internal/organizations"
@@ -83,18 +86,67 @@ func TestFirearmLifecyclePreservesVersionsAndBookSequence(t *testing.T) {
 	if history[2].Model != "Python" || history[2].DispositionDate != "" || history[1].ChangeReason == "" {
 		t.Fatalf("expected untouched acquisition and reasoned correction, got %#v", history)
 	}
-	if _, err := store.DB().Exec(`UPDATE firearm_record_versions SET model = 'mutated' WHERE firearm_id = ? AND version = 1`, first.ID); err == nil {
+	if _, err := store.DB().Exec(`UPDATE firearm_record_versions SET model = 'mutated' WHERE organization_id = ? AND firearm_id = ? AND version = 1`, firstOrganizationID, first.ID); err == nil {
 		t.Fatal("expected database to reject direct firearm version mutation")
 	}
-	if _, err := store.DB().Exec(`DELETE FROM firearm_record_versions WHERE firearm_id = ? AND version = 1`, first.ID); err == nil {
+	if _, err := store.DB().Exec(`DELETE FROM firearm_record_versions WHERE organization_id = ? AND firearm_id = ? AND version = 1`, firstOrganizationID, first.ID); err == nil {
 		t.Fatal("expected database to reject direct firearm version deletion")
 	}
 	var managedValues, nextRecordNumber int
-	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM managed_list_values`).Scan(&managedValues); err != nil || managedValues != 5 {
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM managed_list_values WHERE organization_id = ?`, firstOrganizationID).Scan(&managedValues); err != nil || managedValues != 5 {
 		t.Fatalf("expected deduplicated managed values, count=%d error=%v", managedValues, err)
 	}
-	if err := store.DB().QueryRow(`SELECT next_record_number FROM book_sequences WHERE book_id = ?`, book.ID).Scan(&nextRecordNumber); err != nil || nextRecordNumber != 3 {
+	if err := store.DB().QueryRow(`SELECT next_record_number FROM book_sequences WHERE organization_id = ? AND book_id = ?`, firstOrganizationID, book.ID).Scan(&nextRecordNumber); err != nil || nextRecordNumber != 3 {
 		t.Fatalf("expected next record number 3, value=%d error=%v", nextRecordNumber, err)
+	}
+}
+
+func TestConcurrentAcquisitionsAllocateUniqueRecordNumbers(t *testing.T) {
+	manager := inventoryTestManager(t)
+	store := provisionInventoryTenant(t, manager, firstOrganizationID, "concurrent-records")
+	defer store.Close()
+	service, _ := NewService(store, ownerID, organizations.RoleOwner)
+	book, contact := createRecordFixtures(t, service)
+
+	const acquisitionCount = 8
+	recordNumbers := make(chan int64, acquisitionCount)
+	errorsFound := make(chan error, acquisitionCount)
+	var waitGroup sync.WaitGroup
+	for index := 0; index < acquisitionCount; index++ {
+		waitGroup.Add(1)
+		go func(index int) {
+			defer waitGroup.Done()
+			record, err := service.Acquire(context.Background(), AcquisitionInput{
+				BookID: book.ID, SerialNumber: fmt.Sprintf("CONCURRENT-%02d", index),
+				Manufacturer: "Maker", Model: "Model", Caliber: "9mm", FirearmType: "Pistol",
+				AcquisitionDate: "2026-08-27", AcquisitionContactID: contact.ID,
+			})
+			if err != nil {
+				errorsFound <- err
+				return
+			}
+			recordNumbers <- record.RecordNumber
+		}(index)
+	}
+	waitGroup.Wait()
+	close(recordNumbers)
+	close(errorsFound)
+	for err := range errorsFound {
+		t.Errorf("concurrent acquisition: %v", err)
+	}
+
+	numbers := make([]int, 0, acquisitionCount)
+	for number := range recordNumbers {
+		numbers = append(numbers, int(number))
+	}
+	sort.Ints(numbers)
+	if len(numbers) != acquisitionCount {
+		t.Fatalf("expected %d acquisitions, got record numbers %v", acquisitionCount, numbers)
+	}
+	for index, number := range numbers {
+		if number != index+1 {
+			t.Fatalf("expected contiguous record numbers 1-%d, got %v", acquisitionCount, numbers)
+		}
 	}
 }
 

@@ -104,40 +104,53 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 	if err != nil {
 		return Record{}, fmt.Errorf("generate firearm record ID: %w", err)
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin acquisition: %w", err)
 	}
 	defer tx.Rollback()
-	if exists, err := activeBookExists(ctx, tx, normalized.BookID); err != nil {
+	if exists, err := activeBookExists(ctx, tx, service.store.OrganizationID(), normalized.BookID); err != nil {
 		return Record{}, err
 	} else if !exists {
 		return Record{}, ErrBookNotFound
 	}
-	if exists, err := contactExists(ctx, tx, normalized.AcquisitionContactID); err != nil {
+	if exists, err := contactExists(ctx, tx, service.store.OrganizationID(), normalized.AcquisitionContactID); err != nil {
 		return Record{}, err
 	} else if !exists {
 		return Record{}, ErrContactNotFound
 	}
 	if normalized.InitialLocationID != "" {
-		if _, err := loadLocation(ctx, tx, normalized.InitialLocationID, true); err != nil {
+		if _, err := loadLocation(ctx, tx, service.store.OrganizationID(), normalized.InitialLocationID, true); err != nil {
 			return Record{}, err
 		}
 	}
 	var recordNumber int64
 	if err := tx.QueryRowContext(ctx, `
-		UPDATE book_sequences SET next_record_number = next_record_number + 1
-		WHERE book_id = ? RETURNING next_record_number - 1
-	`, normalized.BookID).Scan(&recordNumber); err != nil {
+		SELECT next_record_number
+		FROM book_sequences
+		WHERE organization_id = ? AND book_id = ?
+		FOR UPDATE
+	`, service.store.OrganizationID(), normalized.BookID).Scan(&recordNumber); err != nil {
 		return Record{}, fmt.Errorf("allocate bound book record number: %w", err)
 	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE book_sequences
+		SET next_record_number = next_record_number + 1
+		WHERE organization_id = ? AND book_id = ?
+	`, service.store.OrganizationID(), normalized.BookID)
+	if err != nil {
+		return Record{}, fmt.Errorf("advance bound book record number: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		return Record{}, fmt.Errorf("advance bound book record number: sequence not found")
+	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO firearm_records (id, book_id, record_number, status, current_version, created_by_user_id)
-		VALUES (?, ?, ?, 'on_hand', 1, ?)
-	`, recordID.String(), normalized.BookID, recordNumber, service.actorID); err != nil {
+		INSERT INTO firearm_records (organization_id, id, book_id, record_number, status, current_version, created_by_user_id)
+		VALUES (?, ?, ?, ?, 'on_hand', 1, ?)
+	`, service.store.OrganizationID(), recordID.String(), normalized.BookID, recordNumber, service.actorID); err != nil {
 		return Record{}, fmt.Errorf("create firearm record: %w", err)
 	}
-	if err := insertRecordVersion(ctx, tx, recordVersionInput{
+	if err := insertRecordVersion(ctx, tx, service.store.OrganizationID(), recordVersionInput{
 		RecordID: recordID.String(), Version: 1, ChangeKind: "acquisition",
 		AcquisitionInput: normalized, CreatedByUserID: service.actorID,
 	}); err != nil {
@@ -170,12 +183,15 @@ func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Re
 	if err != nil {
 		return Record{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin disposition: %w", err)
 	}
 	defer tx.Rollback()
-	current, err := loadCurrentRecord(ctx, tx, recordID)
+	if err := lockFirearmRecord(ctx, tx, service.store.OrganizationID(), recordID); err != nil {
+		return Record{}, err
+	}
+	current, err := loadCurrentRecord(ctx, tx, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return Record{}, err
 	}
@@ -185,17 +201,20 @@ func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Re
 	if dateBefore(dispositionDate, current.AcquisitionDate) {
 		return Record{}, errors.New("disposition date must not precede acquisition date")
 	}
-	if exists, err := contactExists(ctx, tx, contactID); err != nil {
+	if exists, err := contactExists(ctx, tx, service.store.OrganizationID(), contactID); err != nil {
 		return Record{}, err
 	} else if !exists {
 		return Record{}, ErrContactNotFound
 	}
-	possession, err := loadPossessionState(ctx, tx, recordID)
+	if err := lockPossessionState(ctx, tx, service.store.OrganizationID(), recordID); err != nil {
+		return Record{}, err
+	}
+	possession, err := loadPossessionState(ctx, tx, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return Record{}, err
 	}
 	nextVersion := current.Version + 1
-	if err := insertRecordVersion(ctx, tx, recordVersionInput{
+	if err := insertRecordVersion(ctx, tx, service.store.OrganizationID(), recordVersionInput{
 		RecordID: recordID, Version: nextVersion, ChangeKind: "disposition", SupersedesVersion: current.Version,
 		AcquisitionInput: acquisitionFromRecord(current), DispositionDate: dispositionDate,
 		DispositionContactID: contactID, SalePriceCents: input.SalePriceCents, CreatedByUserID: service.actorID,
@@ -204,8 +223,8 @@ func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Re
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE firearm_records SET status = 'disposed', current_version = ?
-		WHERE id = ? AND status = 'on_hand' AND current_version = ?
-	`, nextVersion, recordID, current.Version)
+		WHERE organization_id = ? AND id = ? AND status = 'on_hand' AND current_version = ?
+	`, nextVersion, service.store.OrganizationID(), recordID, current.Version)
 	if err != nil {
 		return Record{}, fmt.Errorf("mark firearm disposed: %w", err)
 	}
@@ -236,25 +255,28 @@ func (service *Service) Correct(ctx context.Context, input CorrectionInput) (Rec
 	if err != nil {
 		return Record{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin firearm correction: %w", err)
 	}
 	defer tx.Rollback()
-	current, err := loadCurrentRecord(ctx, tx, recordID)
+	if err := lockFirearmRecord(ctx, tx, service.store.OrganizationID(), recordID); err != nil {
+		return Record{}, err
+	}
+	current, err := loadCurrentRecord(ctx, tx, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return Record{}, err
 	}
 	if current.Status == "disposed" && dateBefore(current.DispositionDate, normalized.AcquisitionDate) {
 		return Record{}, errors.New("acquisition date must not follow disposition date")
 	}
-	if exists, err := contactExists(ctx, tx, normalized.AcquisitionContactID); err != nil {
+	if exists, err := contactExists(ctx, tx, service.store.OrganizationID(), normalized.AcquisitionContactID); err != nil {
 		return Record{}, err
 	} else if !exists {
 		return Record{}, ErrContactNotFound
 	}
 	nextVersion := current.Version + 1
-	if err := insertRecordVersion(ctx, tx, recordVersionInput{
+	if err := insertRecordVersion(ctx, tx, service.store.OrganizationID(), recordVersionInput{
 		RecordID: recordID, Version: nextVersion, ChangeKind: "correction", ChangeReason: reason,
 		SupersedesVersion: current.Version, AcquisitionInput: normalized,
 		DispositionDate: current.DispositionDate, DispositionContactID: current.DispositionContactID,
@@ -262,7 +284,10 @@ func (service *Service) Correct(ctx context.Context, input CorrectionInput) (Rec
 	}); err != nil {
 		return Record{}, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE firearm_records SET current_version = ? WHERE id = ? AND current_version = ?`, nextVersion, recordID, current.Version)
+	result, err := tx.ExecContext(ctx, `
+		UPDATE firearm_records SET current_version = ?
+		WHERE organization_id = ? AND id = ? AND current_version = ?
+	`, nextVersion, service.store.OrganizationID(), recordID, current.Version)
 	if err != nil {
 		return Record{}, fmt.Errorf("advance corrected firearm version: %w", err)
 	}
@@ -299,7 +324,7 @@ func (service *Service) RecordByID(ctx context.Context, recordID string) (Record
 	if err != nil {
 		return Record{}, err
 	}
-	record, err := loadCurrentRecord(ctx, service.store.DB(), recordID)
+	record, err := loadCurrentRecord(ctx, service.store.DB(), service.store.OrganizationID(), recordID)
 	if err != nil {
 		return Record{}, err
 	}
@@ -313,9 +338,9 @@ func (service *Service) RecordHistory(ctx context.Context, recordID string) ([]R
 		return nil, err
 	}
 	rows, err := service.store.DB().QueryContext(ctx, recordSelect+`
-		WHERE records.id = ?
+		WHERE records.organization_id = ? AND records.id = ?
 		ORDER BY versions.version DESC
-	`, recordID)
+	`, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return nil, fmt.Errorf("query firearm history: %w", err)
 	}
@@ -356,10 +381,10 @@ type recordQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func loadCurrentRecord(ctx context.Context, queryer recordQueryer, recordID string) (Record, error) {
+func loadCurrentRecord(ctx context.Context, queryer recordQueryer, organizationID, recordID string) (Record, error) {
 	row := queryer.QueryRowContext(ctx, recordSelect+`
-		WHERE records.id = ? AND versions.version = records.current_version
-	`, recordID)
+		WHERE records.organization_id = ? AND records.id = ? AND versions.version = records.current_version
+	`, organizationID, recordID)
 	var record Record
 	var supersedesVersion int64
 	var createdByUserID string
@@ -404,13 +429,20 @@ const recordSelect = `
 	       COALESCE(current_custodian.display_name, ''), possession.version,
 	       versions.created_by_user_id, versions.created_at
 	FROM firearm_records records
-	JOIN bound_books books ON books.id = records.book_id
-	JOIN firearm_record_versions versions ON versions.firearm_id = records.id
-	JOIN contacts acquisition_contacts ON acquisition_contacts.id = versions.acquisition_contact_id
-	LEFT JOIN contacts disposition_contacts ON disposition_contacts.id = versions.disposition_contact_id
-	JOIN firearm_possession_states possession ON possession.firearm_id = records.id
-	LEFT JOIN storage_locations current_location ON current_location.id = possession.current_location_id
-	LEFT JOIN contacts current_custodian ON current_custodian.id = possession.current_custodian_contact_id
+	JOIN bound_books books
+	  ON books.organization_id = records.organization_id AND books.id = records.book_id
+	JOIN firearm_record_versions versions
+	  ON versions.organization_id = records.organization_id AND versions.firearm_id = records.id
+	JOIN contacts acquisition_contacts
+	  ON acquisition_contacts.organization_id = versions.organization_id AND acquisition_contacts.id = versions.acquisition_contact_id
+	LEFT JOIN contacts disposition_contacts
+	  ON disposition_contacts.organization_id = versions.organization_id AND disposition_contacts.id = versions.disposition_contact_id
+	JOIN firearm_possession_states possession
+	  ON possession.organization_id = records.organization_id AND possession.firearm_id = records.id
+	LEFT JOIN storage_locations current_location
+	  ON current_location.organization_id = possession.organization_id AND current_location.id = possession.current_location_id
+	LEFT JOIN contacts current_custodian
+	  ON current_custodian.organization_id = possession.organization_id AND current_custodian.id = possession.current_custodian_contact_id
 `
 
 type recordVersionInput struct {
@@ -426,15 +458,15 @@ type recordVersionInput struct {
 	CreatedByUserID      string
 }
 
-func insertRecordVersion(ctx context.Context, tx *sql.Tx, input recordVersionInput) error {
+func insertRecordVersion(ctx context.Context, tx *sql.Tx, organizationID string, input recordVersionInput) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO firearm_record_versions (
-			firearm_id, version, change_kind, change_reason, supersedes_version,
+			organization_id, firearm_id, version, change_kind, change_reason, supersedes_version,
 			serial_number, manufacturer, importer, model, caliber, firearm_type,
 			acquisition_date, acquisition_contact_id, purchase_price_cents,
 			disposition_date, disposition_contact_id, sale_price_cents, created_by_user_id
-		) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, 0), ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)
-	`, input.RecordID, input.Version, input.ChangeKind, input.ChangeReason, input.SupersedesVersion,
+		) VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, 0), ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)
+	`, organizationID, input.RecordID, input.Version, input.ChangeKind, input.ChangeReason, input.SupersedesVersion,
 		input.SerialNumber, input.Manufacturer, input.Importer, input.Model, input.Caliber, input.FirearmType,
 		input.AcquisitionDate, input.AcquisitionContactID, nullableCents(input.PurchasePriceCents),
 		input.DispositionDate, input.DispositionContactID, nullableCents(input.SalePriceCents), input.CreatedByUserID)
@@ -458,10 +490,10 @@ func (service *Service) upsertManagedValues(ctx context.Context, tx *sql.Tx, inp
 			return fmt.Errorf("generate managed value ID: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO managed_list_values (id, kind, value, normalized_value)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT (kind, normalized_value) DO UPDATE SET value = excluded.value, active = 1
-		`, id.String(), managed.kind, managed.value, strings.ToLower(managed.value)); err != nil {
+			INSERT INTO managed_list_values (organization_id, id, kind, value, normalized_value)
+			VALUES (?, ?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE value = VALUES(value), active = 1
+		`, service.store.OrganizationID(), id.String(), managed.kind, managed.value, strings.ToLower(managed.value)); err != nil {
 			return fmt.Errorf("upsert managed %s: %w", managed.kind, err)
 		}
 	}
@@ -585,18 +617,34 @@ func acquisitionFromRecord(record Record) AcquisitionInput {
 	}
 }
 
-func activeBookExists(ctx context.Context, tx *sql.Tx, bookID string) (bool, error) {
+func activeBookExists(ctx context.Context, tx *sql.Tx, organizationID, bookID string) (bool, error) {
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM bound_books WHERE id = ? AND status = 'active')`, bookID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM bound_books WHERE organization_id = ? AND id = ? AND status = 'active')`, organizationID, bookID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("check active bound book: %w", err)
 	}
 	return exists == 1, nil
 }
 
-func contactExists(ctx context.Context, tx *sql.Tx, contactID string) (bool, error) {
+func contactExists(ctx context.Context, tx *sql.Tx, organizationID, contactID string) (bool, error) {
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM contacts WHERE id = ?)`, contactID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM contacts WHERE organization_id = ? AND id = ?)`, organizationID, contactID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("check contact: %w", err)
 	}
 	return exists == 1, nil
+}
+
+func lockFirearmRecord(ctx context.Context, tx *sql.Tx, organizationID, recordID string) error {
+	var storedID string
+	err := tx.QueryRowContext(ctx, `
+		SELECT id FROM firearm_records
+		WHERE organization_id = ? AND id = ?
+		FOR UPDATE
+	`, organizationID, recordID).Scan(&storedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRecordNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock firearm record: %w", err)
+	}
+	return nil
 }

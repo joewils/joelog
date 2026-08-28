@@ -16,9 +16,7 @@ const application = spawn("./bin/joeffl", [], {
     APP_ENV: "test",
     HTTP_ADDRESS: `127.0.0.1:${port}`,
     PUBLIC_BASE_URL: baseURL,
-    DATABASE_DATA_DIR: join(root, "data"),
     OBJECT_STORAGE_DIR: join(root, "objects"),
-    BACKUP_DIR: join(root, "backups"),
   },
   stdio: ["ignore", "pipe", "pipe"],
 });

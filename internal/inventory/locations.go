@@ -77,13 +77,13 @@ func (service *Service) CreateLocation(ctx context.Context, input LocationInput)
 		CountryCode: normalized.CountryCode, LicenseID: normalized.LicenseID, ContactID: normalized.ContactID,
 		Active: true,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return StorageLocation{}, fmt.Errorf("begin storage location creation: %w", err)
 	}
 	defer tx.Rollback()
 	if normalized.ParentID != "" {
-		depth, err := activeLocationDepth(ctx, tx, normalized.ParentID)
+		depth, err := activeLocationDepth(ctx, tx, service.store.OrganizationID(), normalized.ParentID)
 		if err != nil {
 			return StorageLocation{}, err
 		}
@@ -92,34 +92,40 @@ func (service *Service) CreateLocation(ctx context.Context, input LocationInput)
 		}
 	}
 	if normalized.LicenseID != "" {
-		if exists, err := rowExists(ctx, tx, `SELECT 1 FROM licenses WHERE id = ?`, normalized.LicenseID); err != nil {
+		if exists, err := rowExists(ctx, tx, `SELECT 1 FROM licenses WHERE organization_id = ? AND id = ?`, service.store.OrganizationID(), normalized.LicenseID); err != nil {
 			return StorageLocation{}, err
 		} else if !exists {
 			return StorageLocation{}, ErrLicenseNotFound
 		}
 	}
 	if normalized.ContactID != "" {
-		if exists, err := contactExists(ctx, tx, normalized.ContactID); err != nil {
+		if exists, err := contactExists(ctx, tx, service.store.OrganizationID(), normalized.ContactID); err != nil {
 			return StorageLocation{}, err
 		} else if !exists {
 			return StorageLocation{}, ErrContactNotFound
 		}
 	}
-	err = tx.QueryRowContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO storage_locations (
-			id, parent_id, name, location_kind, address_line1, address_line2, city,
+			organization_id, id, parent_id, name, location_kind, address_line1, address_line2, city,
 			state_code, postal_code, country_code, license_id, contact_id, created_by_user_id
-		) VALUES (?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''),
+		) VALUES (?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''),
 		          NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)
-		RETURNING created_at, updated_at
-	`, location.ID, location.ParentID, location.Name, location.Kind, location.AddressLine1,
+	`, service.store.OrganizationID(), location.ID, location.ParentID, location.Name, location.Kind, location.AddressLine1,
 		location.AddressLine2, location.City, location.StateCode, location.PostalCode,
-		location.CountryCode, location.LicenseID, location.ContactID, service.actorID).Scan(&location.CreatedAt, &location.UpdatedAt)
+		location.CountryCode, location.LicenseID, location.ContactID, service.actorID)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isDuplicateError(err) {
 			return StorageLocation{}, ErrDuplicate
 		}
 		return StorageLocation{}, fmt.Errorf("create storage location: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at, updated_at
+		FROM storage_locations
+		WHERE organization_id = ? AND id = ?
+	`, service.store.OrganizationID(), location.ID).Scan(&location.CreatedAt, &location.UpdatedAt); err != nil {
+		return StorageLocation{}, fmt.Errorf("read created storage location: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "storage_location.created", "storage_location", location.ID, map[string]any{
 		"kind": location.Kind, "parent_id": location.ParentID,
@@ -146,18 +152,19 @@ func (service *Service) ListLocations(ctx context.Context, includeInactive bool)
 		return nil, ErrForbidden
 	}
 	includeInactive = includeInactive && service.role.CanManageLocations()
-	where := "WHERE active = 1"
+	activeClause := " AND active = 1"
 	if includeInactive {
-		where = ""
+		activeClause = ""
 	}
 	rows, err := service.store.DB().QueryContext(ctx, `
 		SELECT id, COALESCE(parent_id, ''), name, location_kind,
 		       COALESCE(address_line1, ''), COALESCE(address_line2, ''), COALESCE(city, ''),
 		       COALESCE(state_code, ''), COALESCE(postal_code, ''), COALESCE(country_code, ''),
 		       COALESCE(license_id, ''), COALESCE(contact_id, ''), active, created_at, updated_at
-		FROM storage_locations `+where+`
-		ORDER BY name COLLATE NOCASE, id
-	`)
+		FROM storage_locations
+		WHERE organization_id = ?`+activeClause+`
+		ORDER BY name COLLATE utf8mb4_unicode_ci, id
+	`, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list storage locations: %w", err)
 	}
@@ -210,12 +217,12 @@ func (service *Service) UpdateLocation(ctx context.Context, locationID string, i
 	if err != nil {
 		return StorageLocation{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return StorageLocation{}, fmt.Errorf("begin storage location update: %w", err)
 	}
 	defer tx.Rollback()
-	current, err := loadLocation(ctx, tx, locationID, true)
+	current, err := loadLocation(ctx, tx, service.store.OrganizationID(), locationID, true)
 	if err != nil {
 		return StorageLocation{}, err
 	}
@@ -223,14 +230,14 @@ func (service *Service) UpdateLocation(ctx context.Context, locationID string, i
 		return StorageLocation{}, errors.New("storage location kind and parent cannot be changed")
 	}
 	if normalized.LicenseID != "" {
-		if exists, err := rowExists(ctx, tx, `SELECT 1 FROM licenses WHERE id = ?`, normalized.LicenseID); err != nil {
+		if exists, err := rowExists(ctx, tx, `SELECT 1 FROM licenses WHERE organization_id = ? AND id = ?`, service.store.OrganizationID(), normalized.LicenseID); err != nil {
 			return StorageLocation{}, err
 		} else if !exists {
 			return StorageLocation{}, ErrLicenseNotFound
 		}
 	}
 	if normalized.ContactID != "" {
-		if exists, err := contactExists(ctx, tx, normalized.ContactID); err != nil {
+		if exists, err := contactExists(ctx, tx, service.store.OrganizationID(), normalized.ContactID); err != nil {
 			return StorageLocation{}, err
 		} else if !exists {
 			return StorageLocation{}, ErrContactNotFound
@@ -242,12 +249,12 @@ func (service *Service) UpdateLocation(ctx context.Context, locationID string, i
 		SET name = ?, address_line1 = NULLIF(?, ''), address_line2 = NULLIF(?, ''), city = NULLIF(?, ''),
 		    state_code = NULLIF(?, ''), postal_code = NULLIF(?, ''), country_code = NULLIF(?, ''),
 		    license_id = NULLIF(?, ''), contact_id = NULLIF(?, ''), updated_at = ?
-		WHERE id = ? AND active = 1
+		WHERE organization_id = ? AND id = ? AND active = 1
 	`, normalized.Name, normalized.AddressLine1, normalized.AddressLine2, normalized.City,
 		normalized.StateCode, normalized.PostalCode, normalized.CountryCode,
-		normalized.LicenseID, normalized.ContactID, updatedAt, locationID)
+		normalized.LicenseID, normalized.ContactID, updatedAt, service.store.OrganizationID(), locationID)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isDuplicateError(err) {
 			return StorageLocation{}, ErrDuplicate
 		}
 		return StorageLocation{}, fmt.Errorf("update storage location: %w", err)
@@ -280,27 +287,30 @@ func (service *Service) DeactivateLocation(ctx context.Context, locationID strin
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, nil)
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin storage location deactivation: %w", err)
 	}
 	defer tx.Rollback()
-	if exists, err := rowExists(ctx, tx, `SELECT 1 FROM storage_locations WHERE id = ? AND active = 1`, locationID); err != nil {
+	if exists, err := rowExists(ctx, tx, `SELECT 1 FROM storage_locations WHERE organization_id = ? AND id = ? AND active = 1`, service.store.OrganizationID(), locationID); err != nil {
 		return err
 	} else if !exists {
 		return ErrLocationNotFound
 	}
 	if exists, err := rowExists(ctx, tx, `
-		SELECT 1 FROM storage_locations WHERE parent_id = ? AND active = 1
+		SELECT 1 FROM storage_locations WHERE organization_id = ? AND parent_id = ? AND active = 1
 		UNION ALL
-		SELECT 1 FROM firearm_possession_states WHERE current_location_id = ?
+		SELECT 1 FROM firearm_possession_states WHERE organization_id = ? AND current_location_id = ?
 		LIMIT 1
-	`, locationID, locationID); err != nil {
+	`, service.store.OrganizationID(), locationID, service.store.OrganizationID(), locationID); err != nil {
 		return err
 	} else if exists {
 		return ErrLocationInUse
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE storage_locations SET active = 0, updated_at = ? WHERE id = ?`, service.now().UTC().Format(timeFormat), locationID); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE storage_locations SET active = 0, updated_at = ?
+		WHERE organization_id = ? AND id = ?
+	`, service.now().UTC().Format(timeFormat), service.store.OrganizationID(), locationID); err != nil {
 		return fmt.Errorf("deactivate storage location: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "storage_location.deactivated", "storage_location", locationID, map[string]any{}); err != nil {
@@ -363,17 +373,22 @@ func normalizeLocationInput(input LocationInput) (LocationInput, error) {
 	return input, nil
 }
 
-func activeLocationDepth(ctx context.Context, tx *sql.Tx, locationID string) (int, error) {
+func activeLocationDepth(ctx context.Context, tx *sql.Tx, organizationID, locationID string) (int, error) {
 	var depth int
 	err := tx.QueryRowContext(ctx, `
-		WITH RECURSIVE ancestors(id, parent_id, depth) AS (
-			SELECT id, parent_id, 1 FROM storage_locations WHERE id = ? AND active = 1
+		WITH RECURSIVE ancestors(organization_id, id, parent_id, depth) AS (
+			SELECT organization_id, id, parent_id, 1
+			FROM storage_locations
+			WHERE organization_id = ? AND id = ? AND active = 1
 			UNION ALL
-			SELECT locations.id, locations.parent_id, ancestors.depth + 1
-			FROM storage_locations locations JOIN ancestors ON locations.id = ancestors.parent_id
+			SELECT locations.organization_id, locations.id, locations.parent_id, ancestors.depth + 1
+			FROM storage_locations locations
+			JOIN ancestors
+			  ON ancestors.organization_id = locations.organization_id AND locations.id = ancestors.parent_id
+			WHERE locations.organization_id = ?
 		)
-		SELECT COALESCE(MAX(depth), 0) FROM ancestors
-	`, locationID).Scan(&depth)
+		SELECT COALESCE(MAX(depth), 0) FROM ancestors WHERE organization_id = ?
+	`, organizationID, locationID, organizationID, organizationID).Scan(&depth)
 	if err != nil {
 		return 0, fmt.Errorf("load storage location hierarchy: %w", err)
 	}

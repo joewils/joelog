@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -17,13 +18,13 @@ func TestInventorySearchAgainstTenThousandRecordFixture(t *testing.T) {
 	service, _ := NewService(store, ownerID, organizations.RoleOwner)
 	book, contact := createRecordFixtures(t, service)
 
-	tx, err := store.DB().Begin()
+	tx, err := store.DB().BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		t.Fatalf("begin large fixture: %v", err)
 	}
 	recordStatement, err := tx.Prepare(`
-		INSERT INTO firearm_records (id, book_id, record_number, status, current_version, created_by_user_id)
-		VALUES (?, ?, ?, 'on_hand', 1, ?)
+		INSERT INTO firearm_records (organization_id, id, book_id, record_number, status, current_version, created_by_user_id)
+		VALUES (?, ?, ?, ?, 'on_hand', 1, ?)
 	`)
 	if err != nil {
 		t.Fatalf("prepare large fixture records: %v", err)
@@ -31,9 +32,9 @@ func TestInventorySearchAgainstTenThousandRecordFixture(t *testing.T) {
 	defer recordStatement.Close()
 	versionStatement, err := tx.Prepare(`
 		INSERT INTO firearm_record_versions (
-			firearm_id, version, change_kind, serial_number, manufacturer, model, caliber,
+			organization_id, firearm_id, version, change_kind, serial_number, manufacturer, model, caliber,
 			firearm_type, acquisition_date, acquisition_contact_id, created_by_user_id
-		) VALUES (?, 1, 'acquisition', ?, ?, ?, '.22 LR', 'Rifle', '2026-08-27', ?, ?)
+		) VALUES (?, ?, 1, 'acquisition', ?, ?, ?, '.22 LR', 'Rifle', '2026-08-27', ?, ?)
 	`)
 	if err != nil {
 		t.Fatalf("prepare large fixture versions: %v", err)
@@ -44,14 +45,14 @@ func TestInventorySearchAgainstTenThousandRecordFixture(t *testing.T) {
 		if err != nil {
 			t.Fatalf("generate fixture ID: %v", err)
 		}
-		if _, err := recordStatement.Exec(recordID.String(), book.ID, index, ownerID); err != nil {
+		if _, err := recordStatement.Exec(firstOrganizationID, recordID.String(), book.ID, index, ownerID); err != nil {
 			t.Fatalf("insert fixture record %d: %v", index, err)
 		}
 		manufacturer := "Ruger"
 		if index%2 == 0 {
 			manufacturer = "Colt"
 		}
-		if _, err := versionStatement.Exec(recordID.String(), fmt.Sprintf("LOAD-%05d", index), manufacturer, fmt.Sprintf("Model %d", index%25), contact.ID, ownerID); err != nil {
+		if _, err := versionStatement.Exec(firstOrganizationID, recordID.String(), fmt.Sprintf("LOAD-%05d", index), manufacturer, fmt.Sprintf("Model %d", index%25), contact.ID, ownerID); err != nil {
 			t.Fatalf("insert fixture version %d: %v", index, err)
 		}
 		if _, err := service.initializePossession(context.Background(), tx, recordID.String(), ""); err != nil {

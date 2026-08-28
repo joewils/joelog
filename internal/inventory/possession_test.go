@@ -3,12 +3,11 @@ package inventory
 import (
 	"context"
 	"errors"
-	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/joewils/joeffl/internal/organizations"
-	"github.com/pressly/goose/v3"
 )
 
 func TestPossessionTransitionsAppendImmutableHistory(t *testing.T) {
@@ -75,7 +74,7 @@ func TestPossessionTransitionsAppendImmutableHistory(t *testing.T) {
 	}); !errors.Is(err, ErrInventoryConflict) {
 		t.Fatalf("expected stale version conflict, got %v", err)
 	}
-	if _, err := store.DB().Exec(`UPDATE firearm_possession_events SET notes = 'changed' WHERE firearm_id = ?`, record.ID); err == nil {
+	if _, err := store.DB().Exec(`UPDATE firearm_possession_events SET notes = 'changed' WHERE organization_id = ? AND firearm_id = ?`, firstOrganizationID, record.ID); err == nil {
 		t.Fatal("expected direct event mutation to fail")
 	}
 	corrected, err := service.CorrectPossession(context.Background(), CorrectPossessionInput{
@@ -109,42 +108,27 @@ func TestPossessionTransitionsAppendImmutableHistory(t *testing.T) {
 	}
 }
 
-func TestVerifyPossessionProjectionAcceptsMigrationBackfill(t *testing.T) {
+func TestVerifyPossessionProjectionRejectsMissingFinalSchemaState(t *testing.T) {
 	manager := inventoryTestManager(t)
-	store := provisionInventoryTenant(t, manager, firstOrganizationID, "possession-backfill")
+	store := provisionInventoryTenant(t, manager, firstOrganizationID, "possession-final-schema")
 	defer store.Close()
-	goose.SetBaseFS(os.DirFS("../platform/database"))
-	if err := goose.SetDialect("sqlite3"); err != nil {
-		t.Fatalf("set migration dialect: %v", err)
-	}
-	if err := goose.DownToContext(context.Background(), store.DB(), "migrations/tenant", 6); err != nil {
-		t.Fatalf("downgrade tenant before backfill: %v", err)
+	service, _ := NewService(store, ownerID, organizations.RoleOwner)
+	book, contact := createRecordFixtures(t, service)
+	record, err := service.Acquire(context.Background(), AcquisitionInput{
+		BookID: book.ID, SerialNumber: "FINAL-SCHEMA", Manufacturer: "Maker", Model: "Model",
+		Caliber: "9mm", FirearmType: "Pistol", AcquisitionDate: "2026-01-01", AcquisitionContactID: contact.ID,
+	})
+	if err != nil {
+		t.Fatalf("acquire final-schema record: %v", err)
 	}
 	if _, err := store.DB().Exec(`
-		INSERT INTO licenses (id, display_name, license_type, created_by_user_id)
-		VALUES ('018f1f70-2e7a-7b24-8b50-444444444444', 'Migration License', 'personal', ?);
-		INSERT INTO bound_books (id, license_id, display_name, category, created_by_user_id)
-		VALUES ('018f1f70-2e7a-7b24-8b50-555555555555', '018f1f70-2e7a-7b24-8b50-444444444444', 'Migration Book', 'mixed', ?);
-		INSERT INTO contacts (id, contact_type, display_name, address_line1, city, state_code, postal_code, created_by_user_id)
-		VALUES ('018f1f70-2e7a-7b24-8b50-666666666666', 'person', 'Migration Contact', '1 Main Street', 'Austin', 'TX', '78701', ?);
-		INSERT INTO firearm_records (id, book_id, record_number, status, current_version, created_by_user_id)
-		VALUES ('018f1f70-2e7a-7b24-8b50-777777777777', '018f1f70-2e7a-7b24-8b50-555555555555', 1, 'on_hand', 1, ?);
-		INSERT INTO firearm_record_versions (
-			firearm_id, version, change_kind, serial_number, manufacturer, model, caliber,
-			firearm_type, acquisition_date, acquisition_contact_id, created_by_user_id
-		) VALUES (
-			'018f1f70-2e7a-7b24-8b50-777777777777', 1, 'acquisition', 'MIG-VERIFY',
-			'Maker', 'Model', '9mm', 'Pistol', '2026-01-01', '018f1f70-2e7a-7b24-8b50-666666666666', ?
-		)
-	`, ownerID, ownerID, ownerID, ownerID, ownerID); err != nil {
-		t.Fatalf("seed pre-possession record: %v", err)
+		DELETE FROM firearm_possession_states WHERE organization_id = ? AND firearm_id = ?
+	`, firstOrganizationID, record.ID); err != nil {
+		t.Fatalf("remove possession projection: %v", err)
 	}
-	if err := goose.UpContext(context.Background(), store.DB(), "migrations/tenant"); err != nil {
-		t.Fatalf("migrate tenant with possession backfill: %v", err)
-	}
-	service, _ := NewService(store, ownerID, organizations.RoleOwner)
-	if count, err := service.VerifyPossessionProjection(context.Background()); err != nil || count != 1 {
-		t.Fatalf("verify migration-backfilled projection: count=%d error=%v", count, err)
+	count, err := service.VerifyPossessionProjection(context.Background())
+	if err == nil || count != 0 || !strings.Contains(err.Error(), "1 firearms are missing possession projections") {
+		t.Fatalf("expected missing final-schema projection, count=%d error=%v", count, err)
 	}
 }
 

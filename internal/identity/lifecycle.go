@@ -69,16 +69,31 @@ func (service *AuthService) VerifyEmail(ctx context.Context, token string) error
 	if err != nil {
 		return ErrInvalidIdentityToken
 	}
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin email verification: %w", err)
 	}
 	defer tx.Rollback()
 
-	var tokenID, userID string
+	var userID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT user_id FROM email_verification_tokens WHERE token_digest = ?
+	`, digest).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidIdentityToken
+	}
+	if err != nil {
+		return fmt.Errorf("resolve email verification token: %w", err)
+	}
+	var lockedUserID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ? FOR UPDATE`, userID).Scan(&lockedUserID); err != nil {
+		return fmt.Errorf("lock email verification user: %w", err)
+	}
+	var tokenID string
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, user_id FROM email_verification_tokens
 		WHERE token_digest = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+		FOR UPDATE
 	`, digest, service.now().UTC().Unix()).Scan(&tokenID, &userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidIdentityToken
@@ -89,7 +104,7 @@ func (service *AuthService) VerifyEmail(ctx context.Context, token string) error
 	now := service.now().UTC()
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?
-	`, now.Format(time.RFC3339), now.Format(time.RFC3339), userID); err != nil {
+	`, formatDatabaseTime(now), formatDatabaseTime(now), userID); err != nil {
 		return fmt.Errorf("verify user email: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `
@@ -111,7 +126,7 @@ func (service *AuthService) IssuePasswordReset(ctx context.Context, email string
 		return OneTimeToken{}, nil
 	}
 	var userID string
-	err = service.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ? COLLATE NOCASE`, normalizedEmail).Scan(&userID)
+	err = service.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, normalizedEmail).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OneTimeToken{}, nil
 	}
@@ -130,16 +145,31 @@ func (service *AuthService) ResetPassword(ctx context.Context, token, password s
 	if err != nil {
 		return ErrInvalidIdentityToken
 	}
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin password reset: %w", err)
 	}
 	defer tx.Rollback()
 
-	var tokenID, userID string
+	var userID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT user_id FROM password_reset_tokens WHERE token_digest = ?
+	`, digest).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidIdentityToken
+	}
+	if err != nil {
+		return fmt.Errorf("resolve password reset token: %w", err)
+	}
+	var lockedUserID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ? FOR UPDATE`, userID).Scan(&lockedUserID); err != nil {
+		return fmt.Errorf("lock password reset user: %w", err)
+	}
+	var tokenID string
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, user_id FROM password_reset_tokens
 		WHERE token_digest = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+		FOR UPDATE
 	`, digest, service.now().UTC().Unix()).Scan(&tokenID, &userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidIdentityToken
@@ -173,14 +203,21 @@ func (service *AuthService) BeginMFAEnrollment(ctx context.Context, userID, curr
 	if err := validateIdentityUserID(userID); err != nil {
 		return MFAEnrollment{}, err
 	}
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return MFAEnrollment{}, fmt.Errorf("begin MFA enrollment: %w", err)
+	}
+	defer tx.Rollback()
+
 	var email, passwordHash string
 	var confirmedAt sql.NullInt64
-	err := service.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT u.email, c.password_hash, m.confirmed_at
 		FROM users u
 		JOIN password_credentials c ON c.user_id = u.id
 		LEFT JOIN mfa_methods m ON m.user_id = u.id
 		WHERE u.id = ?
+		FOR UPDATE
 	`, userID).Scan(&email, &passwordHash, &confirmedAt)
 	if err != nil || !verifyPassword(currentPassword, passwordHash) {
 		return MFAEnrollment{}, ErrInvalidCredentials
@@ -201,22 +238,30 @@ func (service *AuthService) BeginMFAEnrollment(ctx context.Context, userID, curr
 	if err != nil {
 		return MFAEnrollment{}, fmt.Errorf("generate MFA method ID: %w", err)
 	}
-	if _, err := service.db.ExecContext(ctx, `
-		INSERT INTO mfa_methods (id, user_id, kind, encrypted_secret, secret_nonce)
-		VALUES (?, ?, 'totp', ?, ?)
-		ON CONFLICT (user_id) DO UPDATE SET
-			encrypted_secret = excluded.encrypted_secret,
-			secret_nonce = excluded.secret_nonce,
-			updated_at = unixepoch()
-		WHERE mfa_methods.confirmed_at IS NULL
-	`, methodID.String(), userID, encryptedSecret, nonce); err != nil {
+	now := service.now().UTC().Unix()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO mfa_methods (id, user_id, kind, encrypted_secret, secret_nonce, created_at, updated_at)
+		VALUES (?, ?, 'totp', ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE
+			encrypted_secret = VALUES(encrypted_secret),
+			secret_nonce = VALUES(secret_nonce),
+			updated_at = VALUES(updated_at)
+	`, methodID.String(), userID, encryptedSecret, nonce, now, now); err != nil {
 		return MFAEnrollment{}, fmt.Errorf("store MFA enrollment: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return MFAEnrollment{}, fmt.Errorf("commit MFA enrollment: %w", err)
 	}
 	return MFAEnrollment{Secret: key.Secret(), URI: key.URL()}, nil
 }
 
 func (service *AuthService) ConfirmMFAEnrollment(ctx context.Context, userID, code string) ([]string, error) {
-	methodID, secret, confirmed, err := service.loadMFASecret(ctx, userID)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("begin MFA confirmation: %w", err)
+	}
+	defer tx.Rollback()
+	methodID, secret, confirmed, err := service.loadMFASecretForUpdate(ctx, tx, userID)
 	if err != nil || confirmed {
 		return nil, ErrMFAEnrollment
 	}
@@ -227,11 +272,6 @@ func (service *AuthService) ConfirmMFAEnrollment(ctx context.Context, userID, co
 	if err != nil {
 		return nil, err
 	}
-	tx, err := service.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin MFA confirmation: %w", err)
-	}
-	defer tx.Rollback()
 	now := service.now().UTC().Unix()
 	result, err := tx.ExecContext(ctx, `
 		UPDATE mfa_methods SET confirmed_at = ?, updated_at = ?
@@ -244,7 +284,9 @@ func (service *AuthService) ConfirmMFAEnrollment(ctx context.Context, userID, co
 		return nil, ErrMFAEnrollment
 	}
 	for _, digest := range recoveryDigests {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mfa_recovery_codes (method_id, code_digest) VALUES (?, ?)`, methodID, digest); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO mfa_recovery_codes (method_id, code_digest, created_at) VALUES (?, ?, ?)
+		`, methodID, digest, now); err != nil {
 			return nil, fmt.Errorf("store MFA recovery code: %w", err)
 		}
 	}
@@ -286,14 +328,26 @@ func (service *AuthService) MFAEnabled(ctx context.Context, userID string) (bool
 }
 
 func (service *AuthService) VerifySecondFactor(ctx context.Context, userID, code string) error {
-	methodID, secret, confirmed, err := service.loadMFASecret(ctx, userID)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin second-factor verification: %w", err)
+	}
+	defer tx.Rollback()
+	methodID, secret, confirmed, err := service.loadMFASecretForUpdate(ctx, tx, userID)
 	if err != nil || !confirmed {
 		return ErrInvalidCredentials
 	}
 	now := service.now().UTC()
 	if validateTOTP(code, secret, now) {
 		step := now.Unix() / 30
-		result, err := service.db.ExecContext(ctx, `
+		var lastUsedStep sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT last_used_step FROM mfa_methods WHERE id = ?`, methodID).Scan(&lastUsedStep); err != nil {
+			return fmt.Errorf("load last TOTP time step: %w", err)
+		}
+		if lastUsedStep.Valid && lastUsedStep.Int64 >= step {
+			return ErrInvalidCredentials
+		}
+		result, err := tx.ExecContext(ctx, `
 			UPDATE mfa_methods SET last_used_step = ?, updated_at = ?
 			WHERE id = ? AND confirmed_at IS NOT NULL
 			  AND (last_used_step IS NULL OR last_used_step < ?)
@@ -303,6 +357,9 @@ func (service *AuthService) VerifySecondFactor(ctx context.Context, userID, code
 		}
 		affected, err := result.RowsAffected()
 		if err == nil && affected == 1 {
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("commit TOTP time step: %w", err)
+			}
 			return nil
 		}
 		return ErrInvalidCredentials
@@ -312,7 +369,19 @@ func (service *AuthService) VerifySecondFactor(ctx context.Context, userID, code
 		return ErrInvalidCredentials
 	}
 	digest := sha256.Sum256([]byte(normalizedCode))
-	result, err := service.db.ExecContext(ctx, `
+	var usedAt sql.NullInt64
+	err = tx.QueryRowContext(ctx, `
+		SELECT used_at FROM mfa_recovery_codes
+		WHERE method_id = ? AND code_digest = ?
+		FOR UPDATE
+	`, methodID, digest[:]).Scan(&usedAt)
+	if errors.Is(err, sql.ErrNoRows) || usedAt.Valid {
+		return ErrInvalidCredentials
+	}
+	if err != nil {
+		return fmt.Errorf("lock MFA recovery code: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `
 		UPDATE mfa_recovery_codes SET used_at = ?
 		WHERE method_id = ? AND code_digest = ? AND used_at IS NULL
 	`, now.Unix(), methodID, digest[:])
@@ -322,6 +391,9 @@ func (service *AuthService) VerifySecondFactor(ctx context.Context, userID, code
 	affected, err := result.RowsAffected()
 	if err != nil || affected != 1 {
 		return ErrInvalidCredentials
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit MFA recovery code: %w", err)
 	}
 	return nil
 }
@@ -341,15 +413,29 @@ func (service *AuthService) issueIdentityToken(ctx context.Context, table, userI
 	}
 	now := service.now().UTC()
 	expiresAt := now.Add(ttl)
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return OneTimeToken{}, fmt.Errorf("begin identity token issuance: %w", err)
 	}
 	defer tx.Rollback()
+	if table == "email_verification_tokens" {
+		var verifiedAt sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT email_verified_at FROM users WHERE id = ? FOR UPDATE`, userID).Scan(&verifiedAt); err != nil {
+			return OneTimeToken{}, fmt.Errorf("lock identity token user: %w", err)
+		}
+		if verifiedAt.Valid {
+			return OneTimeToken{}, errors.New("email is already verified")
+		}
+	} else {
+		var lockedUserID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ? FOR UPDATE`, userID).Scan(&lockedUserID); err != nil {
+			return OneTimeToken{}, fmt.Errorf("lock identity token user: %w", err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET revoked_at = ? WHERE user_id = ? AND consumed_at IS NULL AND revoked_at IS NULL`, now.Unix(), userID); err != nil {
 		return OneTimeToken{}, fmt.Errorf("revoke previous identity token: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (id, user_id, token_digest, expires_at) VALUES (?, ?, ?, ?)`, id.String(), userID, digest[:], expiresAt.Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (id, user_id, token_digest, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`, id.String(), userID, digest[:], expiresAt.Unix(), now.Unix()); err != nil {
 		return OneTimeToken{}, fmt.Errorf("store identity token: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -359,15 +445,29 @@ func (service *AuthService) issueIdentityToken(ctx context.Context, table, userI
 }
 
 func (service *AuthService) loadMFASecret(ctx context.Context, userID string) (string, string, bool, error) {
+	return service.loadMFASecretWithQuery(ctx, service.db, userID, false)
+}
+
+func (service *AuthService) loadMFASecretForUpdate(ctx context.Context, tx *sql.Tx, userID string) (string, string, bool, error) {
+	return service.loadMFASecretWithQuery(ctx, tx, userID, true)
+}
+
+func (service *AuthService) loadMFASecretWithQuery(ctx context.Context, query interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID string, forUpdate bool) (string, string, bool, error) {
 	if err := validateIdentityUserID(userID); err != nil {
 		return "", "", false, err
 	}
 	var methodID string
 	var encryptedSecret, nonce []byte
 	var confirmedAt sql.NullInt64
-	err := service.db.QueryRowContext(ctx, `
+	statement := `
 		SELECT id, encrypted_secret, secret_nonce, confirmed_at FROM mfa_methods WHERE user_id = ?
-	`, userID).Scan(&methodID, &encryptedSecret, &nonce, &confirmedAt)
+	`
+	if forUpdate {
+		statement += ` FOR UPDATE`
+	}
+	err := query.QueryRowContext(ctx, statement, userID).Scan(&methodID, &encryptedSecret, &nonce, &confirmedAt)
 	if err != nil {
 		return "", "", false, err
 	}

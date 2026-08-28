@@ -31,10 +31,14 @@ func main() {
 	}
 
 	startupContext, cancelStartup := context.WithTimeout(context.Background(), 15*time.Second)
-	databaseManager, err := database.Open(startupContext, database.Options{
-		DataDir:          cfg.DatabaseDataDir,
-		MaxTenantHandles: cfg.MaxTenantHandles,
-		BusyTimeout:      cfg.DatabaseBusyTime,
+	databaseManager, err := database.OpenMariaDB(startupContext, database.MariaDBOptions{
+		Address: cfg.MariaDBAddress, Database: cfg.MariaDBName,
+		Username: cfg.MariaDBUsername, Password: cfg.MariaDBPassword,
+		TLSMode: cfg.MariaDBTLSMode, TLSCAFile: cfg.MariaDBTLSCAFile, TLSServerName: cfg.MariaDBServerName,
+		ConnectTimeout: cfg.MariaDBConnectTime, ReadTimeout: cfg.MariaDBReadTime, WriteTimeout: cfg.MariaDBWriteTime,
+		MaxOpenConnections: cfg.MariaDBMaxOpen, MaxIdleConnections: cfg.MariaDBMaxIdle,
+		ConnectionMaxLifetime: cfg.MariaDBMaxLifetime,
+		Migrate:               cfg.Environment == "development" || cfg.Environment == "test",
 	})
 	cancelStartup()
 	if err != nil {
@@ -112,28 +116,6 @@ func main() {
 
 	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	backupContext, stopBackups := context.WithCancel(context.Background())
-	defer stopBackups()
-	var backupReplicator database.BackupReplicator
-	if cfg.S3BackupBucket != "" {
-		s3Replicator, replicationErr := database.NewS3BackupReplicator(database.S3BackupOptions{
-			Endpoint: cfg.S3Endpoint, Bucket: cfg.S3BackupBucket, AccessKey: cfg.S3AccessKey,
-			SecretKey: cfg.S3SecretKey, Secure: cfg.S3Secure,
-		})
-		if replicationErr != nil {
-			logger.Error("configure backup replication", "error", replicationErr)
-			os.Exit(1)
-		}
-		checkContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		replicationErr = s3Replicator.Check(checkContext)
-		cancel()
-		if replicationErr != nil {
-			logger.Error("check backup replication", "error", replicationErr)
-			os.Exit(1)
-		}
-		backupReplicator = s3Replicator
-	}
-	go runBackupLoop(backupContext, databaseManager, backupReplicator, cfg.BackupDir, cfg.BackupInterval, cfg.BackupRetention, logger)
 
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -149,48 +131,10 @@ func main() {
 		return
 	case <-shutdownContext.Done():
 	}
-	stopBackups()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		logger.Error("shutdown server", "error", err)
-	}
-}
-
-func runBackupLoop(ctx context.Context, manager *database.Manager, replicator database.BackupReplicator, directory string, interval, retention time.Duration, logger *slog.Logger) {
-	run := func() {
-		backupDirectory, manifest, err := manager.CreateBackup(ctx, directory)
-		if err != nil {
-			if ctx.Err() == nil {
-				logger.Error("create scheduled backup", "error", err)
-			}
-			return
-		}
-		logger.Info("backup completed", "directory", backupDirectory, "files", len(manifest.Files))
-		if replicator != nil {
-			if err := replicator.Replicate(ctx, backupDirectory); err != nil {
-				logger.Error("replicate scheduled backup", "directory", backupDirectory, "error", err)
-				return
-			}
-			logger.Info("backup replication completed", "directory", backupDirectory)
-		}
-		removed, err := manager.PruneBackups(ctx, directory, time.Now().UTC().Add(-retention))
-		if err != nil {
-			logger.Error("prune scheduled backups", "error", err)
-		} else if removed > 0 {
-			logger.Info("old backups pruned", "count", removed)
-		}
-	}
-	run()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			run()
-		}
 	}
 }

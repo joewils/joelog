@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +54,120 @@ func TestInvitationAcceptanceIsEmailBoundAndSingleUse(t *testing.T) {
 	}
 	if _, err := service.Accept(context.Background(), invitation.Token, invitedUser.ID); !errors.Is(err, ErrInvalidInvitation) {
 		t.Fatalf("expected invitation reuse to fail, got %v", err)
+	}
+}
+
+func TestConcurrentInvitationAcceptanceIsSingleUse(t *testing.T) {
+	manager := openTestManager(t)
+	owner, organization := createOwnerOrganization(t, manager, "owner@example.com", "owner-ffl")
+	member := createUser(t, manager, "member@example.com")
+	service := NewCollaborationService(manager.Control())
+	invitation, err := service.Invite(context.Background(), InviteInput{
+		ActorUserID:    owner.ID,
+		OrganizationID: organization.ID,
+		Email:          member.Email,
+		Role:           RoleCollaborator,
+	})
+	if err != nil {
+		t.Fatalf("create invitation: %v", err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			_, err := service.Accept(context.Background(), invitation.Token, member.ID)
+			results <- err
+		}()
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+
+	var succeeded, rejected int
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrInvalidInvitation):
+			rejected++
+		default:
+			t.Fatalf("unexpected invitation acceptance result: %v", err)
+		}
+	}
+	if succeeded != 1 || rejected != 1 {
+		t.Fatalf("expected one success and one rejection, got success=%d rejected=%d", succeeded, rejected)
+	}
+}
+
+func TestInvitationAcceptanceRejectsAmbiguousDigestAcrossOrganizations(t *testing.T) {
+	manager := openTestManager(t)
+	firstOwner, firstOrganization := createOwnerOrganization(t, manager, "first@example.com", "first-ffl")
+	secondOwner, secondOrganization := createOwnerOrganization(t, manager, "second@example.com", "second-ffl")
+	member := createUser(t, manager, "member@example.com")
+	service := NewCollaborationService(manager.Control())
+	firstInvitation, err := service.Invite(context.Background(), InviteInput{
+		ActorUserID:    firstOwner.ID,
+		OrganizationID: firstOrganization.ID,
+		Email:          member.Email,
+		Role:           RoleGuest,
+	})
+	if err != nil {
+		t.Fatalf("create first invitation: %v", err)
+	}
+	secondInvitation, err := service.Invite(context.Background(), InviteInput{
+		ActorUserID:    secondOwner.ID,
+		OrganizationID: secondOrganization.ID,
+		Email:          member.Email,
+		Role:           RoleGuest,
+	})
+	if err != nil {
+		t.Fatalf("create second invitation: %v", err)
+	}
+	digest := sha256.Sum256(mustDecodeInvitationToken(t, firstInvitation.Token))
+	if _, err := manager.Control().Exec(`
+		UPDATE invitations SET token_digest = ? WHERE organization_id = ? AND id = ?
+	`, digest[:], secondOrganization.ID, secondInvitation.ID); err != nil {
+		t.Fatalf("create cross-organization digest collision: %v", err)
+	}
+
+	if _, err := service.Accept(context.Background(), firstInvitation.Token, member.ID); !errors.Is(err, ErrInvalidInvitation) {
+		t.Fatalf("expected ambiguous invitation token to fail closed, got %v", err)
+	}
+	var memberships int
+	if err := manager.Control().QueryRow(`
+		SELECT COUNT(*) FROM memberships WHERE user_id = ? AND organization_id IN (?, ?)
+	`, member.ID, firstOrganization.ID, secondOrganization.ID).Scan(&memberships); err != nil {
+		t.Fatalf("count ambiguous invitation memberships: %v", err)
+	}
+	if memberships != 0 {
+		t.Fatalf("expected no membership from ambiguous token, got %d", memberships)
+	}
+}
+
+func TestPendingInvitationRejectsDuplicateEmail(t *testing.T) {
+	manager := openTestManager(t)
+	owner, organization := createOwnerOrganization(t, manager, "owner@example.com", "owner-ffl")
+	service := NewCollaborationService(manager.Control())
+	if _, err := service.Invite(context.Background(), InviteInput{
+		ActorUserID:    owner.ID,
+		OrganizationID: organization.ID,
+		Email:          "member@example.com",
+		Role:           RoleGuest,
+	}); err != nil {
+		t.Fatalf("create invitation: %v", err)
+	}
+	if _, err := service.Invite(context.Background(), InviteInput{
+		ActorUserID:    owner.ID,
+		OrganizationID: organization.ID,
+		Email:          "MEMBER@example.com",
+		Role:           RoleCollaborator,
+	}); !errors.Is(err, ErrInvitationExists) {
+		t.Fatalf("expected duplicate pending invitation error, got %v", err)
 	}
 }
 
@@ -192,7 +307,7 @@ func TestRemoveMemberRevokesExistingSessions(t *testing.T) {
 	}
 }
 
-func createOwnerOrganization(t *testing.T, manager *platformdb.Manager, email, slug string) (identity.User, Organization) {
+func createOwnerOrganization(t *testing.T, manager *platformdb.MariaDBManager, email, slug string) (identity.User, Organization) {
 	t.Helper()
 	owner := createUser(t, manager, email)
 	organization, err := NewService(manager.Control(), manager).Create(context.Background(), CreateInput{
@@ -206,7 +321,7 @@ func createOwnerOrganization(t *testing.T, manager *platformdb.Manager, email, s
 	return owner, organization
 }
 
-func createUser(t *testing.T, manager *platformdb.Manager, email string) identity.User {
+func createUser(t *testing.T, manager *platformdb.MariaDBManager, email string) identity.User {
 	t.Helper()
 	user, err := identity.NewRepository(manager.Control()).CreateUser(context.Background(), identity.CreateUserInput{
 		Email:       email,

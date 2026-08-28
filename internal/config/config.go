@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -12,51 +13,65 @@ import (
 )
 
 type Config struct {
-	Environment      string
-	HTTPAddress      string
-	DatabaseDataDir  string
-	DatabaseBusyTime time.Duration
-	MaxTenantHandles int
-	ObjectDriver     string
-	ObjectStorageDir string
-	S3Endpoint       string
-	S3Bucket         string
-	S3BackupBucket   string
-	S3AccessKey      string
-	S3SecretKey      string
-	S3Secure         bool
-	MalwareScanner   string
-	BackupDir        string
-	BackupInterval   time.Duration
-	BackupRetention  time.Duration
-	SecureCookies    bool
-	PublicBaseURL    string
-	MFAEncryptionKey []byte
-	Form4473Key      []byte
-	SMTPAddress      string
-	SMTPUsername     string
-	SMTPPassword     string
-	SMTPFrom         string
-	ExposeDevTokens  bool
+	Environment        string
+	HTTPAddress        string
+	MariaDBAddress     string
+	MariaDBName        string
+	MariaDBUsername    string
+	MariaDBPassword    string
+	MariaDBTLSMode     string
+	MariaDBTLSCAFile   string
+	MariaDBServerName  string
+	MariaDBConnectTime time.Duration
+	MariaDBReadTime    time.Duration
+	MariaDBWriteTime   time.Duration
+	MariaDBMaxOpen     int
+	MariaDBMaxIdle     int
+	MariaDBMaxLifetime time.Duration
+	ObjectDriver       string
+	ObjectStorageDir   string
+	S3Endpoint         string
+	S3Bucket           string
+	S3AccessKey        string
+	S3SecretKey        string
+	S3Secure           bool
+	MalwareScanner     string
+	SecureCookies      bool
+	PublicBaseURL      string
+	MFAEncryptionKey   []byte
+	Form4473Key        []byte
+	SMTPAddress        string
+	SMTPUsername       string
+	SMTPPassword       string
+	SMTPFrom           string
+	ExposeDevTokens    bool
 }
 
 func Load() (Config, error) {
 	environment := envOrDefault("APP_ENV", "development")
-	busyTime, err := time.ParseDuration(envOrDefault("DATABASE_BUSY_TIMEOUT", "5s"))
+	mariaDBConnectTime, err := time.ParseDuration(envOrDefault("MARIADB_CONNECT_TIMEOUT", "5s"))
 	if err != nil {
-		return Config{}, fmt.Errorf("parse DATABASE_BUSY_TIMEOUT: %w", err)
+		return Config{}, fmt.Errorf("parse MARIADB_CONNECT_TIMEOUT: %w", err)
 	}
-	maxTenantHandles, err := strconv.Atoi(envOrDefault("DATABASE_MAX_TENANT_HANDLES", "32"))
+	mariaDBReadTime, err := time.ParseDuration(envOrDefault("MARIADB_READ_TIMEOUT", "15s"))
 	if err != nil {
-		return Config{}, fmt.Errorf("parse DATABASE_MAX_TENANT_HANDLES: %w", err)
+		return Config{}, fmt.Errorf("parse MARIADB_READ_TIMEOUT: %w", err)
 	}
-	backupInterval, err := time.ParseDuration(envOrDefault("BACKUP_INTERVAL", "1h"))
+	mariaDBWriteTime, err := time.ParseDuration(envOrDefault("MARIADB_WRITE_TIMEOUT", "15s"))
 	if err != nil {
-		return Config{}, fmt.Errorf("parse BACKUP_INTERVAL: %w", err)
+		return Config{}, fmt.Errorf("parse MARIADB_WRITE_TIMEOUT: %w", err)
 	}
-	backupRetention, err := time.ParseDuration(envOrDefault("BACKUP_RETENTION", "720h"))
+	mariaDBMaxOpen, err := strconv.Atoi(envOrDefault("MARIADB_MAX_OPEN_CONNECTIONS", "8"))
 	if err != nil {
-		return Config{}, fmt.Errorf("parse BACKUP_RETENTION: %w", err)
+		return Config{}, fmt.Errorf("parse MARIADB_MAX_OPEN_CONNECTIONS: %w", err)
+	}
+	mariaDBMaxIdle, err := strconv.Atoi(envOrDefault("MARIADB_MAX_IDLE_CONNECTIONS", "4"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse MARIADB_MAX_IDLE_CONNECTIONS: %w", err)
+	}
+	mariaDBMaxLifetime, err := time.ParseDuration(envOrDefault("MARIADB_CONNECTION_MAX_LIFETIME", "30m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse MARIADB_CONNECTION_MAX_LIFETIME: %w", err)
 	}
 	s3Secure, err := strconv.ParseBool(envOrDefault("S3_USE_TLS", "true"))
 	if err != nil {
@@ -84,48 +99,67 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
-		Environment:      environment,
-		HTTPAddress:      envOrDefault("HTTP_ADDRESS", ":8080"),
-		DatabaseDataDir:  envOrDefault("DATABASE_DATA_DIR", "var/data"),
-		DatabaseBusyTime: busyTime,
-		MaxTenantHandles: maxTenantHandles,
-		ObjectDriver:     strings.ToLower(strings.TrimSpace(envOrDefault("OBJECT_STORAGE_DRIVER", "local"))),
-		ObjectStorageDir: envOrDefault("OBJECT_STORAGE_DIR", "var/objects"),
-		S3Endpoint:       strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
-		S3Bucket:         strings.TrimSpace(os.Getenv("S3_BUCKET")),
-		S3BackupBucket:   strings.TrimSpace(os.Getenv("S3_BACKUP_BUCKET")),
-		S3AccessKey:      os.Getenv("S3_ACCESS_KEY"),
-		S3SecretKey:      os.Getenv("S3_SECRET_KEY"),
-		S3Secure:         s3Secure,
-		MalwareScanner:   strings.TrimSpace(os.Getenv("MALWARE_SCANNER_ADDRESS")),
-		BackupDir:        envOrDefault("BACKUP_DIR", "var/backups"),
-		BackupInterval:   backupInterval,
-		BackupRetention:  backupRetention,
-		SecureCookies:    secureCookies,
-		PublicBaseURL:    strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
-		MFAEncryptionKey: mfaEncryptionKey,
-		Form4473Key:      form4473Key,
-		SMTPAddress:      strings.TrimSpace(os.Getenv("SMTP_ADDRESS")),
-		SMTPUsername:     os.Getenv("SMTP_USERNAME"),
-		SMTPPassword:     os.Getenv("SMTP_PASSWORD"),
-		SMTPFrom:         strings.TrimSpace(os.Getenv("SMTP_FROM")),
-		ExposeDevTokens:  exposeDevTokens && (environment == "development" || environment == "test"),
+		Environment:        environment,
+		HTTPAddress:        envOrDefault("HTTP_ADDRESS", ":8080"),
+		MariaDBAddress:     strings.TrimSpace(envOrDefault("MARIADB_ADDRESS", "127.0.0.1:3306")),
+		MariaDBName:        strings.TrimSpace(envOrDefault("MARIADB_DATABASE", "joeffl")),
+		MariaDBUsername:    strings.TrimSpace(envOrDefault("MARIADB_USERNAME", "joeffl")),
+		MariaDBPassword:    os.Getenv("MARIADB_PASSWORD"),
+		MariaDBTLSMode:     strings.ToLower(strings.TrimSpace(envOrDefault("MARIADB_TLS_MODE", "disabled"))),
+		MariaDBTLSCAFile:   strings.TrimSpace(os.Getenv("MARIADB_TLS_CA_FILE")),
+		MariaDBServerName:  strings.TrimSpace(os.Getenv("MARIADB_TLS_SERVER_NAME")),
+		MariaDBConnectTime: mariaDBConnectTime,
+		MariaDBReadTime:    mariaDBReadTime,
+		MariaDBWriteTime:   mariaDBWriteTime,
+		MariaDBMaxOpen:     mariaDBMaxOpen,
+		MariaDBMaxIdle:     mariaDBMaxIdle,
+		MariaDBMaxLifetime: mariaDBMaxLifetime,
+		ObjectDriver:       strings.ToLower(strings.TrimSpace(envOrDefault("OBJECT_STORAGE_DRIVER", "local"))),
+		ObjectStorageDir:   envOrDefault("OBJECT_STORAGE_DIR", "var/objects"),
+		S3Endpoint:         strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		S3Bucket:           strings.TrimSpace(os.Getenv("S3_BUCKET")),
+		S3AccessKey:        os.Getenv("S3_ACCESS_KEY"),
+		S3SecretKey:        os.Getenv("S3_SECRET_KEY"),
+		S3Secure:           s3Secure,
+		MalwareScanner:     strings.TrimSpace(os.Getenv("MALWARE_SCANNER_ADDRESS")),
+		SecureCookies:      secureCookies,
+		PublicBaseURL:      strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
+		MFAEncryptionKey:   mfaEncryptionKey,
+		Form4473Key:        form4473Key,
+		SMTPAddress:        strings.TrimSpace(os.Getenv("SMTP_ADDRESS")),
+		SMTPUsername:       os.Getenv("SMTP_USERNAME"),
+		SMTPPassword:       os.Getenv("SMTP_PASSWORD"),
+		SMTPFrom:           strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		ExposeDevTokens:    exposeDevTokens && (environment == "development" || environment == "test"),
 	}
 
 	if cfg.HTTPAddress == "" {
 		return Config{}, fmt.Errorf("HTTP_ADDRESS must not be empty")
 	}
-	if cfg.DatabaseDataDir == "" {
-		return Config{}, fmt.Errorf("DATABASE_DATA_DIR must not be empty")
+	mariaDBHost, _, err := net.SplitHostPort(cfg.MariaDBAddress)
+	if err != nil || mariaDBHost == "" {
+		return Config{}, fmt.Errorf("MARIADB_ADDRESS must be a host:port pair")
 	}
-	if cfg.DatabaseBusyTime <= 0 {
-		return Config{}, fmt.Errorf("DATABASE_BUSY_TIMEOUT must be greater than zero")
+	if !validDatabaseIdentifier(cfg.MariaDBName) {
+		return Config{}, fmt.Errorf("MARIADB_DATABASE must contain only ASCII letters, digits, and underscores")
 	}
-	if cfg.MaxTenantHandles < 1 {
-		return Config{}, fmt.Errorf("DATABASE_MAX_TENANT_HANDLES must be at least one")
+	if cfg.MariaDBUsername == "" {
+		return Config{}, fmt.Errorf("MARIADB_USERNAME must not be empty")
 	}
-	if strings.TrimSpace(cfg.ObjectStorageDir) == "" || strings.TrimSpace(cfg.BackupDir) == "" {
-		return Config{}, fmt.Errorf("OBJECT_STORAGE_DIR and BACKUP_DIR must not be empty")
+	if cfg.MariaDBTLSMode != "disabled" && cfg.MariaDBTLSMode != "verify-full" {
+		return Config{}, fmt.Errorf("MARIADB_TLS_MODE must be disabled or verify-full")
+	}
+	if cfg.MariaDBServerName == "" {
+		cfg.MariaDBServerName = mariaDBHost
+	}
+	if cfg.MariaDBConnectTime <= 0 || cfg.MariaDBReadTime <= 0 || cfg.MariaDBWriteTime <= 0 || cfg.MariaDBMaxLifetime <= 0 {
+		return Config{}, fmt.Errorf("MariaDB connection timeouts must be positive")
+	}
+	if cfg.MariaDBMaxOpen < 1 || cfg.MariaDBMaxIdle < 0 || cfg.MariaDBMaxIdle > cfg.MariaDBMaxOpen {
+		return Config{}, fmt.Errorf("MariaDB pool limits are invalid")
+	}
+	if strings.TrimSpace(cfg.ObjectStorageDir) == "" {
+		return Config{}, fmt.Errorf("OBJECT_STORAGE_DIR must not be empty")
 	}
 	if cfg.ObjectDriver != "local" && cfg.ObjectDriver != "s3" {
 		return Config{}, fmt.Errorf("OBJECT_STORAGE_DRIVER must be local or s3")
@@ -133,14 +167,17 @@ func Load() (Config, error) {
 	if cfg.ObjectDriver == "s3" && (cfg.S3Endpoint == "" || cfg.S3Bucket == "" || cfg.S3AccessKey == "" || cfg.S3SecretKey == "") {
 		return Config{}, fmt.Errorf("S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY, and S3_SECRET_KEY are required for S3 storage")
 	}
-	if cfg.BackupInterval <= 0 || cfg.BackupRetention < cfg.BackupInterval {
-		return Config{}, fmt.Errorf("backup retention must be at least one positive backup interval")
-	}
 	baseURL, err := url.Parse(cfg.PublicBaseURL)
 	if err != nil || baseURL.Host == "" || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return Config{}, fmt.Errorf("PUBLIC_BASE_URL must be an absolute HTTP(S) URL without a query or fragment")
 	}
 	if environment != "development" && environment != "test" {
+		if cfg.MariaDBPassword == "" {
+			return Config{}, fmt.Errorf("MARIADB_PASSWORD is required outside development and test")
+		}
+		if cfg.MariaDBTLSMode != "verify-full" {
+			return Config{}, fmt.Errorf("MARIADB_TLS_MODE must be verify-full outside development and test")
+		}
 		if baseURL.Scheme != "https" {
 			return Config{}, fmt.Errorf("PUBLIC_BASE_URL must use HTTPS outside development and test")
 		}
@@ -152,9 +189,6 @@ func Load() (Config, error) {
 		}
 		if cfg.ObjectDriver != "s3" {
 			return Config{}, fmt.Errorf("OBJECT_STORAGE_DRIVER must be s3 outside development and test")
-		}
-		if cfg.S3BackupBucket == "" {
-			return Config{}, fmt.Errorf("S3_BACKUP_BUCKET is required outside development and test")
 		}
 		if !cfg.S3Secure {
 			return Config{}, fmt.Errorf("S3_USE_TLS must be true outside development and test")
@@ -201,4 +235,16 @@ func envOrDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func validDatabaseIdentifier(value string) bool {
+	if value == "" || len(value) > 64 {
+		return false
+	}
+	for _, character := range value {
+		if (character < 'a' || character > 'z') && (character < 'A' || character > 'Z') && (character < '0' || character > '9') && character != '_' {
+			return false
+		}
+	}
+	return true
 }

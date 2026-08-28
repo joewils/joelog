@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 )
 
@@ -136,28 +137,35 @@ func (service *AuthService) Register(ctx context.Context, input RegistrationInpu
 		return User{}, fmt.Errorf("generate user ID: %w", err)
 	}
 
-	tx, err := service.db.BeginTx(ctx, nil)
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return User{}, fmt.Errorf("begin registration transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	user := User{ID: id.String(), Email: email, DisplayName: displayName}
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO users (id, email, display_name)
-		VALUES (?, ?, ?)
-		RETURNING email_verified_at, created_at, updated_at
-	`, user.ID, user.Email, user.DisplayName).Scan(&user.EmailVerifiedAt, &user.CreatedAt, &user.UpdatedAt)
+	now := service.now().UTC()
+	timestamp := formatDatabaseTime(now)
+	user := User{
+		ID:          id.String(),
+		Email:       email,
+		DisplayName: displayName,
+		CreatedAt:   timestamp,
+		UpdatedAt:   timestamp,
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO users (id, email, display_name, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, user.ID, user.Email, user.DisplayName, user.CreatedAt, user.UpdatedAt)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed: users.email") {
+		if isDuplicateKey(err) {
 			return User{}, ErrEmailUnavailable
 		}
 		return User{}, fmt.Errorf("register user: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO password_credentials (user_id, password_hash)
-		VALUES (?, ?)
-	`, user.ID, passwordHash); err != nil {
+		INSERT INTO password_credentials (user_id, password_hash, password_changed_at, created_at)
+		VALUES (?, ?, ?, ?)
+	`, user.ID, passwordHash, now.Unix(), now.Unix()); err != nil {
 		return User{}, fmt.Errorf("create password credential: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -179,7 +187,7 @@ func (service *AuthService) Authenticate(ctx context.Context, email, password st
 		SELECT u.id, u.email, u.display_name, u.email_verified_at, u.created_at, u.updated_at, c.password_hash
 		FROM users u
 		JOIN password_credentials c ON c.user_id = u.id
-		WHERE u.email = ? COLLATE NOCASE
+		WHERE u.email = ?
 	`, normalizedEmail).Scan(
 		&user.ID,
 		&user.Email,
@@ -221,11 +229,12 @@ func (service *AuthService) StartSession(ctx context.Context, userID, audienceHo
 	if err != nil {
 		return SessionToken{}, fmt.Errorf("generate session ID: %w", err)
 	}
-	expiresAt := service.now().UTC().Add(service.sessionTTL)
+	now := service.now().UTC()
+	expiresAt := now.Add(service.sessionTTL)
 	if _, err := service.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, user_id, token_digest, audience_host, expires_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, sessionID.String(), userID, digest[:], audienceHost, expiresAt.Unix()); err != nil {
+		INSERT INTO sessions (id, user_id, token_digest, audience_host, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, sessionID.String(), userID, digest[:], audienceHost, expiresAt.Unix(), now.Unix()); err != nil {
 		return SessionToken{}, fmt.Errorf("create session: %w", err)
 	}
 
@@ -252,7 +261,7 @@ func (service *AuthService) AuthenticateSession(ctx context.Context, token, audi
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_digest = ?
-		  AND s.audience_host = ? COLLATE NOCASE
+		  AND s.audience_host = ?
 		  AND s.revoked_at IS NULL
 		  AND s.expires_at > ?
 	`, digest, audienceHost, service.now().UTC().Unix()).Scan(
@@ -312,4 +321,9 @@ func normalizeAudienceHost(value string) (string, error) {
 		}
 	}
 	return value, nil
+}
+
+func isDuplicateKey(err error) bool {
+	var mysqlError *mysql.MySQLError
+	return errors.As(err, &mysqlError) && mysqlError.Number == 1062
 }

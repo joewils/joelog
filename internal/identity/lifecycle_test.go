@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,46 @@ func TestEmailVerificationTokensAreHashedExpiringAndSingleUse(t *testing.T) {
 	currentTime = currentTime.Add(25 * time.Hour)
 	if err := service.VerifyEmail(context.Background(), expiring.Token); !errors.Is(err, ErrInvalidIdentityToken) {
 		t.Fatalf("expected expired token rejection, got %v", err)
+	}
+}
+
+func TestEmailVerificationConcurrentConsumptionIsSingleUse(t *testing.T) {
+	currentTime := time.Now().UTC().Truncate(time.Second)
+	service := testAuthService(t, func() time.Time { return currentTime })
+	user := registerLifecycleUser(t, service)
+	token, err := service.IssueEmailVerification(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("issue verification: %v", err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			results <- service.VerifyEmail(context.Background(), token.Token)
+		}()
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+
+	var succeeded, rejected int
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrInvalidIdentityToken):
+			rejected++
+		default:
+			t.Fatalf("unexpected verification result: %v", err)
+		}
+	}
+	if succeeded != 1 || rejected != 1 {
+		t.Fatalf("expected one success and one rejection, got success=%d rejected=%d", succeeded, rejected)
 	}
 }
 
@@ -146,6 +187,53 @@ func TestMFAEnrollmentEncryptsSecretAndRequiresTOTPOrRecoveryCode(t *testing.T) 
 	var stored int
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM mfa_recovery_codes WHERE code_digest = ? AND used_at IS NULL`, digest[:]).Scan(&stored); err != nil || stored != 1 {
 		t.Fatalf("expected hashed unused recovery code, count=%d error=%v", stored, err)
+	}
+}
+
+func TestMFAConcurrentTOTPReplayAllowsOneUse(t *testing.T) {
+	currentTime := time.Now().UTC().Truncate(30 * time.Second)
+	service := testAuthService(t, func() time.Time { return currentTime })
+	user := registerLifecycleUser(t, service)
+	enrollment, err := service.BeginMFAEnrollment(context.Background(), user.ID, "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("begin MFA enrollment: %v", err)
+	}
+	code, err := totp.GenerateCode(enrollment.Secret, currentTime)
+	if err != nil {
+		t.Fatalf("generate confirmation code: %v", err)
+	}
+	if _, err := service.ConfirmMFAEnrollment(context.Background(), user.ID, code); err != nil {
+		t.Fatalf("confirm MFA enrollment: %v", err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			results <- service.VerifySecondFactor(context.Background(), user.ID, code)
+		}()
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+
+	var succeeded, rejected int
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrInvalidCredentials):
+			rejected++
+		default:
+			t.Fatalf("unexpected TOTP result: %v", err)
+		}
+	}
+	if succeeded != 1 || rejected != 1 {
+		t.Fatalf("expected one TOTP success and one rejection, got success=%d rejected=%d", succeeded, rejected)
 	}
 }
 
