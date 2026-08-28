@@ -15,7 +15,6 @@ import (
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/platform/database/dbtest"
-	"github.com/joewils/joeffl/internal/platform/malware"
 	"github.com/joewils/joeffl/internal/platform/storage"
 	"github.com/pquerna/otp/totp"
 )
@@ -610,7 +609,6 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 		Collaboration:   organizations.NewCollaborationService(manager.Control()),
 		Tenants:         manager,
 		DocumentObjects: objectStore,
-		MalwareScanner:  malware.DevelopmentScanner{},
 		PublicBaseURL:   "http://example.com",
 		Form4473Key:     []byte("0123456789abcdef0123456789abcdef"),
 		ExposeDevTokens: true,

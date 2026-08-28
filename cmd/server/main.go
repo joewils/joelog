@@ -16,7 +16,6 @@ import (
 	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/platform/database"
 	platformmail "github.com/joewils/joeffl/internal/platform/mail"
-	"github.com/joewils/joeffl/internal/platform/malware"
 	"github.com/joewils/joeffl/internal/platform/storage"
 	"github.com/joewils/joeffl/internal/web"
 )
@@ -76,14 +75,6 @@ func main() {
 		logger.Error("open private object storage", "driver", cfg.ObjectDriver, "error", err)
 		os.Exit(1)
 	}
-	var malwareScanner malware.Scanner = malware.DevelopmentScanner{}
-	if cfg.MalwareScanner != "" {
-		malwareScanner, err = malware.NewClamAVScanner(cfg.MalwareScanner)
-		if err != nil {
-			logger.Error("configure malware scanner", "error", err)
-			os.Exit(1)
-		}
-	}
 	var mailer web.MessageSender
 	if cfg.SMTPAddress != "" {
 		mailer, err = platformmail.NewSMTP(cfg.SMTPAddress, cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPFrom)
@@ -103,7 +94,6 @@ func main() {
 			Collaboration:   collaborationService,
 			Tenants:         databaseManager,
 			DocumentObjects: objectStore,
-			MalwareScanner:  malwareScanner,
 			Mailer:          mailer,
 			PublicBaseURL:   cfg.PublicBaseURL,
 			Form4473Key:     cfg.Form4473Key,

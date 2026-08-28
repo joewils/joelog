@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/pressly/goose/v3"
 )
 
 const (
@@ -148,6 +149,95 @@ func TestMariaDBManager(t *testing.T) {
 	}
 	if _, err := manager.ForOrganization(ctx, "018f1f70-2e7a-7b24-8b50-dddddddddddd"); err == nil {
 		t.Fatal("expected missing organization to be rejected")
+	}
+}
+
+func TestMariaDBRemovesDocumentScanningMetadataFromVersionOne(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("MARIADB_TEST_DSN"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("MARIADB_SPIKE_DSN"))
+	}
+	if dsn == "" {
+		t.Skip("set MARIADB_TEST_DSN or MARIADB_SPIKE_DSN to root credentials for a disposable MariaDB server")
+	}
+	rootConfig, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("parse MariaDB test DSN: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	admin := openMariaDBTestAdmin(t, ctx, rootConfig)
+	databaseName := "joeffl_upgrade_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", databaseName)); err != nil {
+		t.Fatalf("create upgrade test database: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		if _, err := admin.ExecContext(cleanupContext, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", databaseName)); err != nil {
+			t.Errorf("drop upgrade test database: %v", err)
+		}
+	})
+
+	databaseConfig := rootConfig.Clone()
+	databaseConfig.DBName = databaseName
+	databaseConfig.MultiStatements = false
+	connector, err := mysql.NewConnector(databaseConfig)
+	if err != nil {
+		t.Fatalf("configure upgrade test connection: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	t.Cleanup(func() { _ = db.Close() })
+
+	migrationMu.Lock()
+	goose.SetBaseFS(mariaDBMigrationFiles)
+	if err := goose.SetDialect("mysql"); err != nil {
+		migrationMu.Unlock()
+		t.Fatalf("set migration dialect: %v", err)
+	}
+	err = goose.UpToContext(ctx, db, mariaDBMigrationDirectory, 1)
+	migrationMu.Unlock()
+	if err != nil {
+		t.Fatalf("apply MariaDB schema version 1: %v", err)
+	}
+
+	connection, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("acquire upgrade seed connection: %v", err)
+	}
+	defer connection.Close()
+	if _, err := connection.ExecContext(ctx, `SET FOREIGN_KEY_CHECKS = 0`); err != nil {
+		t.Fatalf("disable foreign key checks for legacy seed: %v", err)
+	}
+	_, seedErr := connection.ExecContext(ctx, `
+		INSERT INTO documents (
+			organization_id, id, firearm_id, original_filename, content_type, byte_size,
+			content_sha256, storage_key, scan_engine, scan_result, uploaded_by_user_id, retention_until
+		) VALUES (?, ?, ?, 'legacy.pdf', 'application/pdf', 1, UNHEX(REPEAT('00', 32)), ?, 'clamav', 'clean', ?, '9999-12-31T23:59:59Z')
+	`, mariaDBFirstOrganizationID, mariaDBSecondOrganizationID, mariaDBInactiveOrganization, "legacy/document", mariaDBFirstOrganizationID)
+	if _, err := connection.ExecContext(ctx, `SET FOREIGN_KEY_CHECKS = 1`); err != nil {
+		t.Fatalf("restore foreign key checks after legacy seed: %v", err)
+	}
+	if seedErr != nil {
+		t.Fatalf("seed version 1 document: %v", seedErr)
+	}
+
+	if err := MigrateMariaDB(ctx, db); err != nil {
+		t.Fatalf("upgrade MariaDB schema: %v", err)
+	}
+	var scannerColumns, documentRows int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM information_schema.columns
+		WHERE table_schema = ? AND table_name = 'documents' AND column_name IN ('scan_engine', 'scan_result')
+	`, databaseName).Scan(&scannerColumns); err != nil {
+		t.Fatalf("count scanner columns after upgrade: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents WHERE id = ?`, mariaDBSecondOrganizationID).Scan(&documentRows); err != nil {
+		t.Fatalf("count legacy documents after upgrade: %v", err)
+	}
+	if scannerColumns != 0 || documentRows != 1 {
+		t.Fatalf("upgrade left scanner columns=%d document rows=%d", scannerColumns, documentRows)
 	}
 }
 

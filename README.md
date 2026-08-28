@@ -30,14 +30,21 @@ exits. To use an existing MariaDB instance, configure and export the
 versions, with database triggers preventing historical changes and
 organization-scoped chained audit events written in the same transaction.
 
-Development displays email-verification and password-reset links in the browser and uses confined local object storage plus a development-only malware scanner. Outside development/test, configure `PUBLIC_BASE_URL`, SMTP, stable and independent `MFA_ENCRYPTION_KEY` and `FORM_4473_ENCRYPTION_KEY` values, ClamAV, and S3-compatible object storage; startup rejects production configuration that lacks them. Generate each key with `openssl rand -base64 32` and do not reuse one key for both purposes. SMTP credentials are optional only when the relay does not require authentication.
+Development displays email-verification and password-reset links in the browser
+and uses confined local object storage. Outside development/test, configure
+`PUBLIC_BASE_URL`, SMTP, stable and independent `MFA_ENCRYPTION_KEY` and
+`FORM_4473_ENCRYPTION_KEY` values, and S3-compatible object storage; startup
+rejects production configuration that lacks them. Generate each key with
+`openssl rand -base64 32` and do not reuse one key for both purposes. SMTP
+credentials are optional only when the relay does not require authentication.
 
 Production requires verified MariaDB TLS plus `OBJECT_STORAGE_DRIVER=s3`,
 `S3_USE_TLS=true`, `S3_ENDPOINT`, credentials, and a private `S3_BUCKET` for
 attachments. The bucket must exist at startup and support SSE-S3. Attachment
-uploads accept only PDF, JPEG, and PNG content up to 10 MB and are published
-only after a clean ClamAV result. Use a bucket policy that denies public access
-and grants the application only the required object operations.
+uploads accept MIME-verified PDF, JPEG, and PNG content up to 10 MB. JoeLog does
+not malware-scan uploads. Files remain private, downloads recheck authorization
+and SHA-256 integrity, and a bucket policy must deny public access and grant the
+application only the required object operations.
 
 MariaDB uses InnoDB, strict SQL mode, UTC, `READ COMMITTED`, and `utf8mb4_bin`.
 Every tenant-owned relation is scoped by `organization_id`; the connection

@@ -35,7 +35,6 @@ type Config struct {
 	S3AccessKey        string
 	S3SecretKey        string
 	S3Secure           bool
-	MalwareScanner     string
 	SecureCookies      bool
 	PublicBaseURL      string
 	MFAEncryptionKey   []byte
@@ -121,7 +120,6 @@ func Load() (Config, error) {
 		S3AccessKey:        os.Getenv("S3_ACCESS_KEY"),
 		S3SecretKey:        os.Getenv("S3_SECRET_KEY"),
 		S3Secure:           s3Secure,
-		MalwareScanner:     strings.TrimSpace(os.Getenv("MALWARE_SCANNER_ADDRESS")),
 		SecureCookies:      secureCookies,
 		PublicBaseURL:      strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
 		MFAEncryptionKey:   mfaEncryptionKey,
@@ -183,9 +181,6 @@ func Load() (Config, error) {
 		}
 		if cfg.SMTPAddress == "" || cfg.SMTPFrom == "" {
 			return Config{}, fmt.Errorf("SMTP_ADDRESS and SMTP_FROM are required outside development and test")
-		}
-		if cfg.MalwareScanner == "" {
-			return Config{}, fmt.Errorf("MALWARE_SCANNER_ADDRESS is required outside development and test")
 		}
 		if cfg.ObjectDriver != "s3" {
 			return Config{}, fmt.Errorf("OBJECT_STORAGE_DRIVER must be s3 outside development and test")

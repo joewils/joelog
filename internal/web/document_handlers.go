@@ -80,7 +80,7 @@ func (handlers *authHandlers) downloadDocument(response http.ResponseWriter, req
 
 func requestDocumentService(handlers *authHandlers, request *http.Request) (*documents.Service, error) {
 	organization := currentOrganization(request.Context())
-	return documents.NewService(currentTenantStore(request.Context()), handlers.documentObjects, handlers.malwareScanner,
+	return documents.NewService(currentTenantStore(request.Context()), handlers.documentObjects,
 		currentUser(request.Context()).ID, organizations.Role(organization.Role))
 }
 
@@ -91,7 +91,7 @@ func documentErrorStatus(err error) int {
 	if errors.Is(err, documents.ErrNotFound) {
 		return http.StatusNotFound
 	}
-	if errors.Is(err, documents.ErrInfected) || errors.Is(err, documents.ErrIntegrity) {
+	if errors.Is(err, documents.ErrIntegrity) {
 		return http.StatusUnprocessableEntity
 	}
 	if errors.Is(err, http.ErrMissingFile) || strings.Contains(err.Error(), "between 1 byte") {

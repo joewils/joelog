@@ -81,7 +81,7 @@ internal/identity/          users, credentials, MFA, sessions
 internal/organizations/     tenants, memberships, roles, invitations
 internal/domains/           host normalization, DNS verification, routing
 internal/inventory/         licenses, books, contacts, firearms, acquisitions, dispositions
-internal/documents/         metadata, uploads, malware scanning
+internal/documents/         metadata, uploads, retention, integrity checks
 internal/audit/             immutable events and inspector sessions
 internal/reports/           bound books, labels, exports, profit reports
 internal/web/               middleware, templates, HTMX handlers, static assets
@@ -173,7 +173,7 @@ Initial entities:
 - `storage_locations`, `firearm_possession_states`, `firearm_possession_events`
 - `contacts`, `contact_licenses`, `managed_list_values`
 - `form_4473`, `form_4473_firearms`, `nics_checks`, `signatures`
-- `documents`, `document_links`, `upload_scans`
+- `documents`, `document_links`
 - `inventory_audits`, `inventory_audit_items`
 - `audit_events`, `inspector_grants`
 - `exports`, `report_runs`, `jobs`, `outbox_events`
@@ -207,7 +207,7 @@ Use reviewed MariaDB full-text or indexed relational queries for organization-sc
 - Strict CSP with no unsafe inline script, HSTS, frame denial, MIME sniffing protection, and restrictive referrer policy.
 - Per-account, per-IP, and per-organization rate limits on sensitive routes.
 - Envelope encryption for SSNs and similarly sensitive fields using a managed KMS.
-- Private object storage, file type/size checks, malware scanning, and short-lived downloads.
+- Private object storage, file type/size checks, content-integrity verification, and authorized downloads.
 - Tamper-evident audit events using canonical payload hashes chained per organization.
 - Never log firearm record contents, SSNs, credentials, session tokens, invite tokens, or signed URLs.
 - Dependency, static-analysis, secret-scanning, and container-scanning gates in CI.
@@ -227,7 +227,7 @@ Status as of August 27, 2026:
 | M1 | Identity and organizations | Complete | Verified-email gating, Argon2id password reset, encrypted TOTP with recovery/replay protection, host-bound sessions, role-based collaboration, organization switching, bound tenant-store middleware, and route/repository isolation tests pass. | Maintain identity and tenant isolation while later milestones expand the application. |
 | M2 | Bound-book MVP | Blocked | The complete software scope passes: license profiles, categorized books, atomic sequences, contacts and FFL warnings, acquisition/clone/disposition, immutable corrections, managed values, current inventory search/filter/pagination, real dashboard counts, role checks, chained audits, browser workflows, and cross-tenant tests. | Obtain firearms-compliance specialist review of the implemented domain rules and representative ATF workflows. |
 | M3 | Audits and reports | Complete | Snapshot-based physical audits, immutable completed results, queued versioned exports, PDF labels, time-boxed inspector grants, golden fixtures, database reconciliation, browser workflows, and cross-tenant tests pass. | Maintain export fixtures and format versions as reporting requirements evolve. |
-| M4 | Documents and operational hardening | Blocked | Retained private attachments, ClamAV scanning, encrypted S3-compatible object storage, audit verification, 10,000-record performance coverage, zero reachable `govulncheck` findings, and an automated WCAG regression baseline are implemented. MariaDB logical backup and restore automation is not. | Implement MariaDB backup and restore, then complete an independent security review, penetration test, production restore drill, and WCAG 2.2 AA audit. |
+| M4 | Documents and operational hardening | Blocked | Retained private attachments, MIME/size validation, SHA-256 integrity checks, encrypted S3-compatible object storage, audit verification, 10,000-record performance coverage, zero reachable `govulncheck` findings, and an automated WCAG regression baseline are implemented. MariaDB logical backup and restore automation is not. | Implement MariaDB backup and restore, then complete an independent security review, penetration test, production restore drill, and WCAG 2.2 AA audit. |
 | M5 | Custom domains | Skipped | Deferred by product decision; the existing design is retained for possible future implementation. | Revisit after higher-priority regulated workflows are delivered. |
 | M6 | Electronic Form 4473 | Blocked | Software scope is implemented: encrypted versioned responses, immutable firearm snapshots and certifications, NICS event history, corrections, retained documents, role/tenant boundaries, HTTP lifecycle tests, and live desktop/mobile validation pass. The built-in August 2023 structural definition remains explicitly unapproved. | Obtain independent legal/compliance approval of the reviewed definition and workflow, then complete a dedicated security assessment. |
 | M7 | Billing and launch | Not started | Billing, entitlement, onboarding, and launch requirements are documented; the MariaDB runtime migration and integration suite pass. | Complete MariaDB backup/recovery and production readiness before billing integration or launch. |
@@ -285,13 +285,13 @@ Inspector membership is distinct from organization-scoped access grants. Owners 
 
 ### Milestone 4: Documents and operational hardening
 
-- Direct uploads, malware scanning, attachment metadata, retention, and download authorization.
+- Direct uploads, MIME and size validation, attachment metadata, retention, integrity checks, and download authorization.
 - MariaDB logical backup encryption, replication, restore drills, alerting, dashboards, and support audit tools.
 - Performance and accessibility testing against production-sized fixture data.
 
 Exit gate: security review, penetration test, restore test, and WCAG 2.2 AA audit complete.
 
-Software implementation completed August 27, 2026. Firearm records accept PDF, JPEG, and PNG attachments up to 10 MB. Uploads are MIME-sniffed, scanned before publication, hashed with SHA-256, stored privately, and represented by immutable clean-scan metadata with indefinite retention. Development uses a confined local object store; production requires TLS-protected S3-compatible storage with server-side encryption and a reachable private bucket. Authenticated downloads recheck tenant authorization and content integrity, and upload/download events extend the tenant audit chain.
+Software implementation completed August 27, 2026. Firearm records accept MIME-verified PDF, JPEG, and PNG attachments up to 10 MB. Uploads are hashed with SHA-256, stored privately, and represented by immutable metadata with indefinite retention. JoeLog does not malware-scan uploads because NFSN does not provide ClamAV utilities. Development uses a confined local object store; production requires TLS-protected S3-compatible storage with server-side encryption and a reachable private bucket. Authenticated downloads recheck tenant authorization and content integrity, and upload/download events extend the tenant audit chain.
 
 The former SQLite snapshot workflow was removed with the MariaDB migration. Production now requires NFSN-managed backups plus independently encrypted logical exports with authenticated manifests and off-site replication. Export, verification, and restore automation remains to be implemented; restore must target a new database and verify schema version, row counts, tenant constraints, domain invariants, and every audit chain. The recovery objective is an RPO of one hour and an RTO of four hours, subject to validation in a production restore drill. CI runs dependency audits, Go vulnerability scanning, MariaDB integration tests, race-enabled tests, and real-browser axe checks; the 10,000-record inventory fixture exercises bounded search and pagination.
 

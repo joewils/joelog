@@ -14,7 +14,7 @@ import (
 
 var documentDownloadPattern = regexp.MustCompile(`/app/documents/([0-9a-f-]{36})/download`)
 
-func TestDocumentUploadScanAndDownloadBrowserFlow(t *testing.T) {
+func TestDocumentUploadAndDownloadBrowserFlow(t *testing.T) {
 	fixture := newMilestoneThreeBrowserFixture(t)
 	cookies := []*http.Cookie{fixture.session, fixture.csrf}
 	recordPath := "/app/inventory/" + fixture.recordIDs[0]
@@ -34,8 +34,8 @@ func TestDocumentUploadScanAndDownloadBrowserFlow(t *testing.T) {
 	}
 	updatedPage := performRequest(t, fixture.server, http.MethodGet, recordPath, nil, cookies)
 	downloadMatch := documentDownloadPattern.FindStringSubmatch(updatedPage.Body.String())
-	if len(downloadMatch) != 2 || !strings.Contains(updatedPage.Body.String(), "transfer.pdf") || !strings.Contains(updatedPage.Body.String(), "development-eicar-only") {
-		t.Fatalf("expected scanned attachment metadata, got %q", updatedPage.Body.String())
+	if len(downloadMatch) != 2 || !strings.Contains(updatedPage.Body.String(), "transfer.pdf") {
+		t.Fatalf("expected attachment metadata, got %q", updatedPage.Body.String())
 	}
 	download := performRequest(t, fixture.server, http.MethodGet, downloadMatch[0], nil, cookies)
 	if download.Code != http.StatusOK || download.Header().Get("Content-Type") != "application/pdf" || download.Header().Get("Cache-Control") != "private, no-store" {
@@ -45,9 +45,9 @@ func TestDocumentUploadScanAndDownloadBrowserFlow(t *testing.T) {
 		t.Fatal("unexpected private document content or digest")
 	}
 
-	infected := performMultipartUpload(t, fixture.server, recordPath+"/documents", formToken(t, updatedPage), "infected.pdf", "application/pdf", []byte("%PDF-1.4\nEICAR-STANDARD-ANTIVIRUS-TEST-FILE"), cookies)
-	if infected.Code != http.StatusUnprocessableEntity || !strings.Contains(infected.Body.String(), "failed malware scan") || strings.Contains(infected.Body.String(), "infected.pdf</a>") {
-		t.Fatalf("expected infected upload rejection, status=%d body=%q", infected.Code, infected.Body.String())
+	spoofed := performMultipartUpload(t, fixture.server, recordPath+"/documents", formToken(t, updatedPage), "spoofed.pdf", "application/pdf", []byte("plain text"), cookies)
+	if spoofed.Code != http.StatusUnprocessableEntity || !strings.Contains(spoofed.Body.String(), "document must be a PDF, JPEG, or PNG") || strings.Contains(spoofed.Body.String(), "spoofed.pdf</a>") {
+		t.Fatalf("expected spoofed upload rejection, status=%d body=%q", spoofed.Code, spoofed.Body.String())
 	}
 }
 

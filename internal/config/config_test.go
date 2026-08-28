@@ -59,14 +59,6 @@ func TestLoadUsesSecureCookiesOutsideDevelopment(t *testing.T) {
 	}
 }
 
-func TestLoadRequiresMalwareScannerOutsideDevelopment(t *testing.T) {
-	setProductionEnvironment(t)
-	t.Setenv("MALWARE_SCANNER_ADDRESS", "")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected production malware scanner requirement")
-	}
-}
-
 func TestLoadRequiresS3TLSOutsideDevelopment(t *testing.T) {
 	setProductionEnvironment(t)
 	t.Setenv("S3_USE_TLS", "false")
@@ -102,7 +94,6 @@ func setProductionEnvironment(t *testing.T) {
 	t.Setenv("FORM_4473_ENCRYPTION_KEY", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
 	t.Setenv("SMTP_ADDRESS", "smtp.example.com:587")
 	t.Setenv("SMTP_FROM", "security@example.com")
-	t.Setenv("MALWARE_SCANNER_ADDRESS", "clamav.internal:3310")
 	t.Setenv("OBJECT_STORAGE_DRIVER", "s3")
 	t.Setenv("S3_ENDPOINT", "s3.example.com")
 	t.Setenv("S3_BUCKET", "joeffl-documents")

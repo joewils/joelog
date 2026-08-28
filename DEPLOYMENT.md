@@ -46,7 +46,6 @@ Internet
        -> NFSN MariaDB over an authenticated, verified connection
        -> private S3 attachment bucket
       -> NFSN backups and independent encrypted logical exports
-       -> loopback ClamAV daemon
        -> STARTTLS SMTP relay
 ```
 
@@ -176,18 +175,15 @@ TLS, and support SSE-S3 requests. The endpoint value is a host with an optional
 port, such as `s3.example.net`; it must not include `https://` or a path. Grant
 only required object operations.
 
+JoeLog restricts uploads to MIME-verified PDF, JPEG, and PNG content up to 10 MB
+and verifies SHA-256 integrity on download. It does not malware-scan uploads
+because NFSN does not provide ClamAV utilities. Keep objects private and do not
+represent stored files as antivirus-scanned.
+
 Provision an independent private destination for encrypted logical database
 exports, but do not grant the application access until backup tooling defines
 its least-privilege contract. Configure retention and immutability according to
 the recovery policy.
-
-### ClamAV
-
-JoeLog sends file contents to ClamAV using the unencrypted `INSTREAM` TCP
-protocol. Prefer a `clamd` process on the same NFSN site, listening only on
-loopback, and set `MALWARE_SCANNER_ADDRESS=127.0.0.1:3310`. Confirm NFSN supports
-the binaries, signature updates, memory use, and an additional daemon. Do not
-expose ClamAV on a public TCP port.
 
 ### SMTP
 
@@ -262,8 +258,6 @@ S3_ACCESS_KEY='<access-key>'
 S3_SECRET_KEY='<secret-key>'
 S3_USE_TLS=true
 
-MALWARE_SCANNER_ADDRESS=127.0.0.1:3310
-
 COOKIE_SECURE=true
 MFA_ENCRYPTION_KEY='<first-base64-key>'
 FORM_4473_ENCRYPTION_KEY='<second-base64-key>'
@@ -306,8 +300,7 @@ In the NFSN member interface:
 5. Redirect HTTP to HTTPS. Add HSTS only after HTTPS and recovery access work;
    JoeLog does not currently emit HSTS itself.
 
-Do not expose the daemon port directly or run JoeLog below a URL prefix. Start
-loopback ClamAV before JoeLog.
+Do not expose the daemon port directly or run JoeLog below a URL prefix.
 
 ## First start and verification
 
@@ -322,7 +315,7 @@ curl --fail --show-error --silent https://logs.example.com/healthz
 
 The expected body is `ok`. Health must include a bounded MariaDB ping and trivial
 query. Also create two organizations and test cross-tenant isolation, concurrent
-regulated writes, email, MFA, clean and rejected uploads, private S3 objects,
+regulated writes, email, MFA, accepted and rejected uploads, private S3 objects,
 backup completion, restart behavior, and audit-chain verification.
 
 ## Backups and restore drills
@@ -369,7 +362,7 @@ regulated-data migration with unreviewed ad hoc SQL.
 
 Monitor daemon state, external health, MariaDB connections and latency, lock
 waits and deadlocks, storage, slow queries, migration version, backup age and
-restore verification, S3 errors, SMTP delivery, ClamAV freshness, and TLS expiry.
+restore verification, S3 errors, SMTP delivery, and TLS expiry.
 Redact credentials, DSNs, personal data, and regulated content from logs.
 
 Before production use, complete the legal, security, penetration,

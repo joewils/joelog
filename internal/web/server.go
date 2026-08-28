@@ -14,7 +14,6 @@ import (
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
-	"github.com/joewils/joeffl/internal/platform/malware"
 )
 
 //go:embed templates/*.html static
@@ -51,7 +50,6 @@ type Dependencies struct {
 	Collaboration   *organizations.CollaborationService
 	Tenants         TenantStoreProvider
 	DocumentObjects documents.ObjectStore
-	MalwareScanner  malware.Scanner
 	Mailer          MessageSender
 	PublicBaseURL   string
 	Form4473Key     []byte
@@ -103,7 +101,7 @@ func NewServer(dependencies Dependencies) http.Handler {
 		if len(dependencies.Form4473Key) == 32 {
 			authHandlers.registerForms4473(mux)
 		}
-		if dependencies.DocumentObjects != nil && dependencies.MalwareScanner != nil {
+		if dependencies.DocumentObjects != nil {
 			authHandlers.registerDocuments(mux)
 		}
 	} else {

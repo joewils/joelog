@@ -396,7 +396,7 @@ func (handlers *authHandlers) renderRecord(response http.ResponseWriter, request
 		return
 	}
 	var recordDocuments []documents.Document
-	if handlers.documentObjects != nil && handlers.malwareScanner != nil {
+	if handlers.documentObjects != nil {
 		documentService, serviceErr := requestDocumentService(handlers, request)
 		if serviceErr != nil {
 			http.Error(response, "create document service", http.StatusInternalServerError)

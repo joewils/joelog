@@ -17,7 +17,6 @@ import (
 	"github.com/joewils/joeffl/internal/auditlog"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
-	"github.com/joewils/joeffl/internal/platform/malware"
 )
 
 const MaxUploadBytes = 10 << 20
@@ -26,7 +25,6 @@ const retainedIndefinitely = "9999-12-31T23:59:59Z"
 var (
 	ErrForbidden       = errors.New("document access denied")
 	ErrNotFound        = errors.New("document not found")
-	ErrInfected        = errors.New("document failed malware scan")
 	ErrIntegrity       = errors.New("document content integrity check failed")
 	ErrRetentionActive = errors.New("document retention period has not elapsed")
 )
@@ -52,7 +50,6 @@ type Document struct {
 	ByteSize       int64
 	SHA256         string
 	StorageKey     string
-	ScanEngine     string
 	UploadedBy     string
 	CreatedAt      string
 	RetentionUntil string
@@ -67,15 +64,14 @@ type Artifact struct {
 type Service struct {
 	store   *platformdb.TenantStore
 	objects ObjectStore
-	scanner malware.Scanner
 	actorID string
 	role    organizations.Role
 	now     func() time.Time
 }
 
-func NewService(store *platformdb.TenantStore, objects ObjectStore, scanner malware.Scanner, actorID string, role organizations.Role) (*Service, error) {
-	if store == nil || objects == nil || scanner == nil {
-		return nil, errors.New("tenant store, object store, and malware scanner are required")
+func NewService(store *platformdb.TenantStore, objects ObjectStore, actorID string, role organizations.Role) (*Service, error) {
+	if store == nil || objects == nil {
+		return nil, errors.New("tenant store and object store are required")
 	}
 	parsedActor, err := uuid.Parse(actorID)
 	if err != nil || parsedActor.String() != actorID {
@@ -84,7 +80,7 @@ func NewService(store *platformdb.TenantStore, objects ObjectStore, scanner malw
 	if role != organizations.RoleOwner && role != organizations.RoleAdmin && role != organizations.RoleCollaborator && role != organizations.RoleGuest && role != organizations.RoleInspector {
 		return nil, errors.New("actor role is invalid")
 	}
-	return &Service{store: store, objects: objects, scanner: scanner, actorID: actorID, role: role, now: time.Now}, nil
+	return &Service{store: store, objects: objects, actorID: actorID, role: role, now: time.Now}, nil
 }
 
 func (service *Service) Upload(ctx context.Context, input UploadInput) (Document, error) {
@@ -117,16 +113,6 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 	if firearmExists != 1 {
 		return Document{}, ErrNotFound
 	}
-	scan, err := service.scanner.Scan(ctx, input.Content)
-	if err != nil {
-		return Document{}, fmt.Errorf("scan document: %w", err)
-	}
-	if scan.Infected {
-		return Document{}, fmt.Errorf("%w: %s", ErrInfected, scan.Signature)
-	}
-	if strings.TrimSpace(scan.Engine) == "" {
-		return Document{}, errors.New("malware scanner did not identify its engine")
-	}
 	documentID, err := uuid.NewV7()
 	if err != nil {
 		return Document{}, fmt.Errorf("generate document ID: %w", err)
@@ -135,7 +121,7 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 	document := Document{
 		ID: documentID.String(), FirearmID: firearmID, Filename: filename, ContentType: contentType,
 		ByteSize: int64(len(input.Content)), SHA256: hex.EncodeToString(digest[:]),
-		StorageKey: service.store.OrganizationID() + "/" + documentID.String(), ScanEngine: scan.Engine,
+		StorageKey: service.store.OrganizationID() + "/" + documentID.String(),
 		UploadedBy: service.actorID, RetentionUntil: retainedIndefinitely,
 	}
 	if err := service.objects.Put(ctx, document.StorageKey, input.Content); err != nil {
@@ -155,10 +141,10 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO documents (
 			organization_id, id, firearm_id, original_filename, content_type, byte_size, content_sha256,
-			storage_key, scan_engine, scan_result, uploaded_by_user_id, retention_until
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'clean', ?, ?)
+			storage_key, uploaded_by_user_id, retention_until
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, service.store.OrganizationID(), document.ID, document.FirearmID, document.Filename, document.ContentType, document.ByteSize,
-		digest[:], document.StorageKey, document.ScanEngine, document.UploadedBy, document.RetentionUntil)
+		digest[:], document.StorageKey, document.UploadedBy, document.RetentionUntil)
 	if err != nil {
 		return Document{}, fmt.Errorf("create document metadata: %w", err)
 	}
@@ -167,7 +153,7 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 	}
 	if err := service.appendAudit(ctx, tx, "document.uploaded", document.ID, map[string]any{
 		"firearm_id": document.FirearmID, "content_type": document.ContentType, "byte_size": document.ByteSize,
-		"sha256": document.SHA256, "scan_engine": document.ScanEngine, "retention_until": document.RetentionUntil,
+		"sha256": document.SHA256, "retention_until": document.RetentionUntil,
 	}); err != nil {
 		return Document{}, err
 	}
@@ -284,7 +270,7 @@ func (service *Service) DeleteExpired(ctx context.Context, documentID string) er
 
 const documentSelect = `
 	SELECT id, firearm_id, original_filename, content_type, byte_size, content_sha256,
-	       storage_key, scan_engine, uploaded_by_user_id, created_at, retention_until,
+	       storage_key, uploaded_by_user_id, created_at, retention_until,
 	       COALESCE(deleted_at, '')
 	FROM documents`
 
@@ -295,7 +281,7 @@ type rowScanner interface {
 func scanDocument(row rowScanner, document *Document) error {
 	var digest []byte
 	if err := row.Scan(&document.ID, &document.FirearmID, &document.Filename, &document.ContentType,
-		&document.ByteSize, &digest, &document.StorageKey, &document.ScanEngine, &document.UploadedBy,
+		&document.ByteSize, &digest, &document.StorageKey, &document.UploadedBy,
 		&document.CreatedAt, &document.RetentionUntil, &document.DeletedAt); err != nil {
 		return err
 	}

@@ -124,8 +124,8 @@ func TestForm4473RolesDocumentsAndTenantIsolation(t *testing.T) {
 
 	digest := sha256.Sum256([]byte("supporting document"))
 	_, err = fixture.store.DB().Exec(`
-		INSERT INTO documents (organization_id, id, firearm_id, original_filename, content_type, byte_size, content_sha256, storage_key, scan_engine, scan_result, uploaded_by_user_id, retention_until)
-		VALUES (?, ?, ?, 'permit.pdf', 'application/pdf', 19, ?, ?, 'test', 'clean', ?, '9999-12-31T23:59:59Z')
+		INSERT INTO documents (organization_id, id, firearm_id, original_filename, content_type, byte_size, content_sha256, storage_key, uploaded_by_user_id, retention_until)
+		VALUES (?, ?, ?, 'permit.pdf', 'application/pdf', 19, ?, ?, ?, '9999-12-31T23:59:59Z')
 	`, fixture.store.OrganizationID(), formDocumentID, fixture.records[0].ID, digest[:], formOrganizationID+"/"+formDocumentID, formOwnerID)
 	if err != nil {
 		t.Fatalf("seed supporting document: %v", err)

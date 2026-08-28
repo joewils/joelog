@@ -9,7 +9,6 @@ import (
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
 	"github.com/joewils/joeffl/internal/platform/database/dbtest"
-	"github.com/joewils/joeffl/internal/platform/malware"
 )
 
 const documentsOwnerID = "018f47f0-7b5a-7c36-a9a1-ec295b719310"
@@ -47,7 +46,7 @@ type documentsFixture struct {
 	firearm inventory.Record
 }
 
-func TestUploadScansPublishesAuditsAndDownloads(t *testing.T) {
+func TestUploadPublishesAuditsAndDownloads(t *testing.T) {
 	fixture := newDocumentsFixture(t, documentsOrganizationID)
 	content := []byte("%PDF-1.4\nclean attachment\n%%EOF")
 	document, err := fixture.service.Upload(context.Background(), UploadInput{
@@ -56,7 +55,7 @@ func TestUploadScansPublishesAuditsAndDownloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload document: %v", err)
 	}
-	if document.Filename != "invoice.pdf" || document.ScanEngine != "development-eicar-only" || document.RetentionUntil != retainedIndefinitely {
+	if document.Filename != "invoice.pdf" || document.RetentionUntil != retainedIndefinitely {
 		t.Fatalf("unexpected document metadata: %#v", document)
 	}
 	listed, err := fixture.service.ListForFirearm(context.Background(), fixture.firearm.ID)
@@ -79,15 +78,11 @@ func TestUploadScansPublishesAuditsAndDownloads(t *testing.T) {
 	}
 }
 
-func TestUploadRejectsSpoofedAndInfectedContentBeforePublication(t *testing.T) {
+func TestUploadRejectsSpoofedContentBeforePublication(t *testing.T) {
 	fixture := newDocumentsFixture(t, documentsOrganizationID)
-	for _, input := range []UploadInput{
-		{FirearmID: fixture.firearm.ID, Filename: "spoofed.pdf", DeclaredType: "application/pdf", Content: []byte("plain text")},
-		{FirearmID: fixture.firearm.ID, Filename: "infected.pdf", DeclaredType: "application/pdf", Content: []byte("%PDF-1.4\nEICAR-STANDARD-ANTIVIRUS-TEST-FILE")},
-	} {
-		if _, err := fixture.service.Upload(context.Background(), input); err == nil {
-			t.Fatalf("expected upload %q to fail", input.Filename)
-		}
+	input := UploadInput{FirearmID: fixture.firearm.ID, Filename: "spoofed.pdf", DeclaredType: "application/pdf", Content: []byte("plain text")}
+	if _, err := fixture.service.Upload(context.Background(), input); err == nil {
+		t.Fatal("expected spoofed upload to fail")
 	}
 	if len(fixture.objects.content) != 0 {
 		t.Fatalf("rejected content was published: %#v", fixture.objects.content)
@@ -102,14 +97,14 @@ func TestDocumentRolesIntegrityAndTenantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload document: %v", err)
 	}
-	guest, _ := NewService(fixture.store, fixture.objects, malware.DevelopmentScanner{}, documentsGuestID, organizations.RoleGuest)
+	guest, _ := NewService(fixture.store, fixture.objects, documentsGuestID, organizations.RoleGuest)
 	if _, err := guest.Download(context.Background(), document.ID); err != nil {
 		t.Fatalf("guest download: %v", err)
 	}
 	if _, err := guest.Upload(context.Background(), UploadInput{}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected guest upload denial, got %v", err)
 	}
-	inspector, _ := NewService(fixture.store, fixture.objects, malware.DevelopmentScanner{}, documentsInspectorID, organizations.RoleInspector)
+	inspector, _ := NewService(fixture.store, fixture.objects, documentsInspectorID, organizations.RoleInspector)
 	if _, err := inspector.Download(context.Background(), document.ID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected inspector document denial, got %v", err)
 	}
@@ -120,7 +115,7 @@ func TestDocumentRolesIntegrityAndTenantIsolation(t *testing.T) {
 
 	other := newDocumentsFixtureWithManager(t, fixture.manager, "018f47f0-7b5a-7c36-a9a1-ec295b719399")
 	other.objects = fixture.objects
-	other.service, _ = NewService(other.store, other.objects, malware.DevelopmentScanner{}, documentsOwnerID, organizations.RoleOwner)
+	other.service, _ = NewService(other.store, other.objects, documentsOwnerID, organizations.RoleOwner)
 	if _, err := other.service.Download(context.Background(), document.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected cross-tenant document denial, got %v", err)
 	}
@@ -170,7 +165,7 @@ func newDocumentsFixtureWithManager(t *testing.T, manager *platformdb.MariaDBMan
 		t.Fatalf("create firearm: %v", err)
 	}
 	objects := &memoryObjects{content: make(map[string][]byte)}
-	service, err := NewService(store, objects, malware.DevelopmentScanner{}, documentsOwnerID, organizations.RoleOwner)
+	service, err := NewService(store, objects, documentsOwnerID, organizations.RoleOwner)
 	if err != nil {
 		t.Fatalf("create document service: %v", err)
 	}
