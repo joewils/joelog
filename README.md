@@ -23,12 +23,15 @@ make dev
 ```
 
 Open <http://localhost:8080>. `make dev` starts a disposable MariaDB 11.8
-container, applies the embedded schema, and stops the container when the server
-exits. To use an existing MariaDB instance, configure and export the
-`MARIADB_*` variables from [.env.example](.env.example), then run
-`go run ./cmd/server`. Regulated tenant records use immutable full-snapshot
-versions, with database triggers preventing historical changes and
-organization-scoped chained audit events written in the same transaction.
+container, applies the embedded schema, seeds `Test Organization`, and stops the
+container when the server exits. Sign in as `joe@joecode.com` (administrator) or
+`amy@joecode.com` (collaborator) with password `LongP@ssw0rd`. The seed contains
+seven rifles and six pistols and is safe to rerun with
+`bin/joeffl-admin seed-development`. To use an existing MariaDB instance,
+configure and export the `MARIADB_*` variables from [.env.example](.env.example),
+then run `go run ./cmd/server`. Regulated tenant records use immutable
+full-snapshot versions, with database triggers preventing historical changes
+and organization-scoped chained audit events written in the same transaction.
 
 Development displays email-verification and password-reset links in the browser
 and uses confined local object storage. Outside development/test, configure

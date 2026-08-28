@@ -24,7 +24,7 @@ build: assets
 	$(CODE_SIGN) bin/joeffl-admin
 
 dev: assets
-	sh scripts/mariadb-spike.sh -- go run $(GO_LINK_FLAGS) ./cmd/server
+	sh scripts/mariadb-spike.sh -- sh scripts/dev.sh $(GO_LINK_FLAGS)
 
 test:
 	sh scripts/mariadb-spike.sh ./...

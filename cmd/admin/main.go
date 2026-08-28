@@ -10,6 +10,7 @@ import (
 
 	"github.com/joewils/joeffl/internal/auditlog"
 	"github.com/joewils/joeffl/internal/config"
+	"github.com/joewils/joeffl/internal/development"
 	"github.com/joewils/joeffl/internal/platform/database"
 )
 
@@ -25,6 +26,27 @@ func run(ctx context.Context, arguments []string) error {
 		return usageError()
 	}
 	switch arguments[0] {
+	case "seed-development":
+		if len(arguments) != 1 {
+			return usageError()
+		}
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		if cfg.Environment != "development" && cfg.Environment != "test" {
+			return errors.New("seed-development is disabled outside development and test")
+		}
+		manager, err := openManagerWithConfig(ctx, cfg, true)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		result, err := development.Seed(ctx, cfg.Environment, manager)
+		if err != nil {
+			return err
+		}
+		return writeJSON(result)
 	case "migrate":
 		if len(arguments) != 1 {
 			return usageError()
@@ -64,6 +86,10 @@ func openManager(ctx context.Context, migrate bool) (*database.MariaDBManager, e
 	if err != nil {
 		return nil, err
 	}
+	return openManagerWithConfig(ctx, cfg, migrate)
+}
+
+func openManagerWithConfig(ctx context.Context, cfg config.Config, migrate bool) (*database.MariaDBManager, error) {
 	openContext, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	manager, err := database.OpenMariaDB(openContext, database.MariaDBOptions{
@@ -85,5 +111,5 @@ func writeJSON(value any) error {
 }
 
 func usageError() error {
-	return errors.New("usage: joeffl-admin migrate | verify-audit <organization-id>")
+	return errors.New("usage: joeffl-admin migrate | seed-development | verify-audit <organization-id>")
 }
