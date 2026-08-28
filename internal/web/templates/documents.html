@@ -5,7 +5,7 @@
       <h2 class="text-sm font-semibold uppercase text-zinc-600">Attachments</h2>
       <p class="mt-1 text-sm text-zinc-500">Private PDF, JPEG, and PNG files. Maximum 10 MB.</p>
     </div>
-    {{if .CanWrite}}
+    {{if .CanUploadDocuments}}
     <form class="flex max-w-full flex-wrap items-end gap-3" method="post" action="/app/inventory/{{.Record.ID}}/documents" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <label class="min-w-0 text-sm font-semibold">Document
@@ -13,6 +13,8 @@
       </label>
       <button class="border border-zinc-950 bg-amber-400 px-4 py-2 font-semibold shadow-[3px_3px_0_#18181b]" type="submit">Upload</button>
     </form>
+    {{else if .CanWrite}}
+    <p class="max-w-sm border-l-2 border-amber-500 pl-3 text-sm text-zinc-600">Document uploads require a Collector plan.</p>
     {{end}}
   </div>
   <div class="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

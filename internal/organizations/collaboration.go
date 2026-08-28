@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 var (
@@ -80,6 +81,8 @@ type CollaborationService struct {
 	now           func() time.Time
 }
 
+var ErrPlanUnavailable = errors.New("collaboration requires a Collector Plus plan")
+
 func NewCollaborationService(db *sql.DB) *CollaborationService {
 	return newCollaborationService(db, collaborationOptions{
 		invitationTTL: 7 * 24 * time.Hour,
@@ -120,6 +123,13 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 	actorRole, err := membershipRoleForUpdate(ctx, tx, input.OrganizationID, input.ActorUserID)
 	if err != nil || !actorRole.CanManageMembers() {
 		return Invitation{}, ErrForbidden
+	}
+	plan, err := entitlements.LoadForUpdate(ctx, tx, input.OrganizationID, service.now())
+	if err != nil {
+		return Invitation{}, err
+	}
+	if !plan.CanCollaborate {
+		return Invitation{}, ErrPlanUnavailable
 	}
 
 	var existingMember int
@@ -236,6 +246,13 @@ func (service *CollaborationService) Accept(ctx context.Context, token, userID s
 		return Membership{}, ErrInvalidInvitation
 	}
 	match := matches[0]
+	plan, err := entitlements.LoadForUpdate(ctx, tx, match.organizationID, service.now())
+	if err != nil {
+		return Membership{}, err
+	}
+	if !plan.CanCollaborate {
+		return Membership{}, ErrPlanUnavailable
+	}
 
 	var userEmail string
 	if err := tx.QueryRowContext(ctx, `SELECT email FROM users WHERE id = ?`, userID).Scan(&userEmail); err != nil {

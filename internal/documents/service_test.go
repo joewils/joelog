@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
@@ -89,6 +90,39 @@ func TestUploadRejectsSpoofedContentBeforePublication(t *testing.T) {
 	}
 }
 
+func TestUploadEnforcesPlanAndStorageLimit(t *testing.T) {
+	fixture := newDocumentsFixture(t, documentsOrganizationID)
+	content := []byte("%PDF-1.4\nlimited attachment\n%%EOF")
+	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, documentsOrganizationID); err != nil {
+		t.Fatalf("set Starter plan: %v", err)
+	}
+	if _, err := fixture.service.Upload(context.Background(), UploadInput{FirearmID: fixture.firearm.ID, Filename: "starter.pdf", Content: content}); !errors.Is(err, ErrPlanUnavailable) {
+		t.Fatalf("Starter upload error=%v, want plan denial", err)
+	}
+	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector' WHERE organization_id = ?`, documentsOrganizationID); err != nil {
+		t.Fatalf("set Collector plan: %v", err)
+	}
+	if _, err := fixture.manager.Control().Exec(`UPDATE organization_usage SET document_bytes = ? WHERE organization_id = ?`, entitlements.CollectorDocumentBytes-int64(len(content))+1, documentsOrganizationID); err != nil {
+		t.Fatalf("set Collector storage usage: %v", err)
+	}
+	if _, err := fixture.service.Upload(context.Background(), UploadInput{FirearmID: fixture.firearm.ID, Filename: "full.pdf", Content: content}); !errors.Is(err, ErrStorageLimit) {
+		t.Fatalf("Collector full upload error=%v, want storage denial", err)
+	}
+	if len(fixture.objects.content) != 0 {
+		t.Fatalf("denied upload published object: %#v", fixture.objects.content)
+	}
+	var reservations, reservedBytes int64
+	if err := fixture.store.DB().QueryRow(`SELECT COUNT(*) FROM document_storage_reservations WHERE organization_id = ?`, documentsOrganizationID).Scan(&reservations); err != nil {
+		t.Fatalf("count denied reservations: %v", err)
+	}
+	if err := fixture.store.DB().QueryRow(`SELECT reserved_document_bytes FROM organization_usage WHERE organization_id = ?`, documentsOrganizationID).Scan(&reservedBytes); err != nil {
+		t.Fatalf("load denied reserved bytes: %v", err)
+	}
+	if reservations != 0 || reservedBytes != 0 {
+		t.Fatalf("denied upload retained reservations=%d bytes=%d", reservations, reservedBytes)
+	}
+}
+
 func TestDocumentRolesIntegrityAndTenantIsolation(t *testing.T) {
 	fixture := newDocumentsFixture(t, documentsOrganizationID)
 	document, err := fixture.service.Upload(context.Background(), UploadInput{
@@ -135,6 +169,9 @@ func newDocumentsFixtureWithManager(t *testing.T, manager *platformdb.MariaDBMan
 	}
 	if err := manager.ProvisionTenant(context.Background(), organizationID); err != nil {
 		t.Fatalf("provision tenant: %v", err)
+	}
+	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector' WHERE organization_id = ?`, organizationID); err != nil {
+		t.Fatalf("set document test plan: %v", err)
 	}
 	store, err := manager.OpenTenant(context.Background(), organizationID)
 	if err != nil {

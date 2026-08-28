@@ -88,6 +88,9 @@ func provisionReportsTenant(t *testing.T, manager *platformdb.MariaDBManager, or
 	if err := manager.ProvisionTenant(context.Background(), organizationID); err != nil {
 		t.Fatalf("provision reports tenant: %v", err)
 	}
+	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector' WHERE organization_id = ?`, organizationID); err != nil {
+		t.Fatalf("set reports test plan: %v", err)
+	}
 	store, err := manager.OpenTenant(context.Background(), organizationID)
 	if err != nil {
 		t.Fatalf("open reports tenant: %v", err)

@@ -150,6 +150,35 @@ func TestConcurrentAcquisitionsAllocateUniqueRecordNumbers(t *testing.T) {
 	}
 }
 
+func TestStarterLifetimeFirearmLimit(t *testing.T) {
+	manager := inventoryTestManager(t)
+	store := provisionInventoryTenant(t, manager, firstOrganizationID, "starter-limit")
+	defer store.Close()
+	service, _ := NewService(store, ownerID, organizations.RoleOwner)
+	book, contact := createRecordFixtures(t, service)
+	if _, err := store.DB().Exec(`UPDATE organization_usage SET lifetime_firearm_count = 25 WHERE organization_id = ?`, firstOrganizationID); err != nil {
+		t.Fatalf("set Starter usage: %v", err)
+	}
+
+	_, err := service.Acquire(context.Background(), AcquisitionInput{
+		BookID: book.ID, SerialNumber: "LIMIT-26", Manufacturer: "Maker", Model: "Model",
+		Caliber: "9mm", FirearmType: "Pistol", AcquisitionDate: "2026-08-28", AcquisitionContactID: contact.ID,
+	})
+	if !errors.Is(err, ErrLifetimeLimit) {
+		t.Fatalf("acquire above Starter lifetime limit: %v", err)
+	}
+	var recordCount, nextRecordNumber int
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM firearm_records WHERE organization_id = ?`, firstOrganizationID).Scan(&recordCount); err != nil {
+		t.Fatalf("count records after denial: %v", err)
+	}
+	if err := store.DB().QueryRow(`SELECT next_record_number FROM book_sequences WHERE organization_id = ? AND book_id = ?`, firstOrganizationID, book.ID).Scan(&nextRecordNumber); err != nil {
+		t.Fatalf("load sequence after denial: %v", err)
+	}
+	if recordCount != 0 || nextRecordNumber != 1 {
+		t.Fatalf("denied acquisition changed records=%d next_record_number=%d", recordCount, nextRecordNumber)
+	}
+}
+
 func TestFirearmWritesRequireRoleAndRecordsStayTenantBound(t *testing.T) {
 	manager := inventoryTestManager(t)
 	firstStore := provisionInventoryTenant(t, manager, firstOrganizationID, "first-records")

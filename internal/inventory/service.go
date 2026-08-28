@@ -19,6 +19,7 @@ var (
 	ErrForbidden       = errors.New("inventory access denied")
 	ErrLicenseNotFound = errors.New("license not found")
 	ErrDuplicate       = errors.New("inventory record already exists")
+	ErrLifetimeLimit   = errors.New("Starter plan lifetime firearm limit reached")
 )
 
 type LicenseType string

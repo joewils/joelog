@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 var auditLocationPattern = regexp.MustCompile(`/app/audits/([0-9a-f-]{36})`)
@@ -222,6 +224,7 @@ func newMilestoneThreeBrowserFixture(t *testing.T) milestoneThreeBrowserFixture 
 	fixture := milestoneThreeBrowserFixture{server: authenticatedTestServer(t, false)}
 	fixture.session, fixture.csrf = registerBrowserUser(t, fixture.server, "m3-owner@example.com", "M3 Owner")
 	createBrowserOrganization(t, fixture.server, fixture.session, fixture.csrf, "M3 FFL", "m3-ffl")
+	setBrowserOrganizationPlan(t, fixture.server, "m3-ffl", entitlements.PlanCollectorPlus)
 	cookies := []*http.Cookie{fixture.session, fixture.csrf}
 	dashboard := performRequest(t, fixture.server, http.MethodGet, "/app", nil, cookies)
 	teamMatch := teamLinkPattern.FindStringSubmatch(dashboard.Body.String())

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/reports"
@@ -30,14 +31,15 @@ type auditDetailPageData struct {
 }
 
 type reportsPageData struct {
-	OrganizationName string
-	OrganizationID   string
-	CSRFToken        string
-	Books            []inventory.BoundBook
-	Runs             []reports.ReportRun
-	Grants           []reports.InspectorGrant
-	Inspectors       []organizations.Member
-	Error            string
+	OrganizationName       string
+	OrganizationID         string
+	CSRFToken              string
+	Books                  []inventory.BoundBook
+	Runs                   []reports.ReportRun
+	Grants                 []reports.InspectorGrant
+	Inspectors             []organizations.Member
+	CanGeneratePaidReports bool
+	Error                  string
 }
 
 type inspectionPageData struct {
@@ -348,8 +350,10 @@ func (handlers *authHandlers) renderReports(response http.ResponseWriter, reques
 		return
 	}
 	organization := currentOrganization(request.Context())
+	plan := entitlements.ForPlan(organization.Plan)
 	handlers.render(response, status, "reports", reportsPageData{OrganizationName: organization.DisplayName, OrganizationID: organization.ID,
-		CSRFToken: token, Books: flattenBooks(licenses), Runs: runs, Grants: grants, Inspectors: inspectors, Error: message})
+		CSRFToken: token, Books: flattenBooks(licenses), Runs: runs, Grants: grants, Inspectors: inspectors,
+		CanGeneratePaidReports: plan.CanGeneratePDFReports, Error: message})
 }
 
 func requestReportsService(request *http.Request) (*reports.Service, error) {
@@ -367,7 +371,7 @@ func teamHasInspector(team organizations.Team, userID string) bool {
 }
 
 func reportErrorStatus(err error) int {
-	if errors.Is(err, reports.ErrForbidden) {
+	if errors.Is(err, reports.ErrForbidden) || errors.Is(err, reports.ErrPlanUnavailable) {
 		return http.StatusForbidden
 	}
 	if errors.Is(err, reports.ErrAuditNotFound) || errors.Is(err, reports.ErrReportNotFound) || errors.Is(err, reports.ErrGrantNotFound) {

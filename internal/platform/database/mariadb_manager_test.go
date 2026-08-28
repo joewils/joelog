@@ -119,6 +119,23 @@ func TestMariaDBManager(t *testing.T) {
 	if auditHeadCount != 3 {
 		t.Fatalf("initialized audit chain heads=%d, want 3", auditHeadCount)
 	}
+	var entitlementCount int
+	if err := manager.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM organization_subscriptions subscriptions
+		JOIN organization_usage counters ON counters.organization_id = subscriptions.organization_id
+		WHERE subscriptions.organization_id IN (?, ?, ?)
+		  AND subscriptions.plan = 'starter'
+		  AND subscriptions.status = 'active'
+		  AND counters.lifetime_firearm_count = 0
+		  AND counters.document_bytes = 0
+		  AND counters.reserved_document_bytes = 0
+	`, mariaDBFirstOrganizationID, mariaDBSecondOrganizationID, mariaDBInactiveOrganization).Scan(&entitlementCount); err != nil {
+		t.Fatalf("count initialized organization entitlements: %v", err)
+	}
+	if entitlementCount != 3 {
+		t.Fatalf("initialized organization entitlements=%d, want 3", entitlementCount)
+	}
 
 	first, err := manager.ForOrganization(ctx, mariaDBFirstOrganizationID)
 	if err != nil {

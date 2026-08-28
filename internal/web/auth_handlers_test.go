@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
+	"github.com/joewils/joeffl/internal/platform/database"
 	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 	"github.com/joewils/joeffl/internal/platform/storage"
 	"github.com/pquerna/otp/totp"
@@ -184,6 +186,7 @@ func TestInvitationAcceptanceAndMemberRemovalFlow(t *testing.T) {
 	server := authenticatedTestServer(t, false)
 	ownerSession, ownerCSRF := registerBrowserUser(t, server, "owner@example.com", "Owner")
 	createBrowserOrganization(t, server, ownerSession, ownerCSRF, "Owner FFL", "owner-ffl")
+	setBrowserOrganizationPlan(t, server, "owner-ffl", entitlements.PlanCollectorPlus)
 
 	ownerDashboard := performRequest(t, server, http.MethodGet, "/app", nil, []*http.Cookie{ownerSession, ownerCSRF})
 	teamMatch := teamLinkPattern.FindStringSubmatch(ownerDashboard.Body.String())
@@ -601,7 +604,7 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 	if err != nil {
 		t.Fatalf("create test object store: %v", err)
 	}
-	return NewServer(Dependencies{
+	return authenticatedBrowserServer{Handler: NewServer(Dependencies{
 		HealthChecker:   manager,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:            authService,
@@ -613,7 +616,32 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 		Form4473Key:     []byte("0123456789abcdef0123456789abcdef"),
 		ExposeDevTokens: true,
 		SecureCookies:   secureCookies,
-	})
+	}), manager: manager}
+}
+
+type authenticatedBrowserServer struct {
+	http.Handler
+	manager *database.MariaDBManager
+}
+
+func setBrowserOrganizationPlan(t *testing.T, server http.Handler, slug string, plan entitlements.Plan) {
+	t.Helper()
+	testServer, ok := server.(authenticatedBrowserServer)
+	if !ok {
+		t.Fatal("browser server does not expose its database manager")
+	}
+	result, err := testServer.manager.Control().Exec(`
+		UPDATE organization_subscriptions
+		SET plan = ?
+		WHERE organization_id = (SELECT id FROM organizations WHERE slug = ?)
+	`, plan, slug)
+	if err != nil {
+		t.Fatalf("set organization plan: %v", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil || rows != 1 {
+		t.Fatalf("set organization plan affected %d rows: %v", rows, err)
+	}
 }
 
 func registerBrowserUser(t *testing.T, server http.Handler, email, displayName string) (*http.Cookie, *http.Cookie) {

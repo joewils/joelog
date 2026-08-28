@@ -4,14 +4,16 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/organizations"
 )
 
 type teamPageData struct {
-	Team      organizations.Team
-	CSRFToken string
-	Error     string
-	InviteURL string
+	Team           organizations.Team
+	CSRFToken      string
+	Error          string
+	InviteURL      string
+	CanCollaborate bool
 }
 
 type invitationPageData struct {
@@ -130,21 +132,27 @@ func (handlers *authHandlers) renderTeam(response http.ResponseWriter, request *
 		http.Error(response, "load team", http.StatusInternalServerError)
 		return
 	}
+	organization, err := handlers.organizations.ForUser(request.Context(), user.ID, request.PathValue("organizationID"))
+	if err != nil {
+		http.Error(response, "forbidden", http.StatusForbidden)
+		return
+	}
 	token, err := handlers.csrf.token(response, request)
 	if err != nil {
 		http.Error(response, "create form token", http.StatusInternalServerError)
 		return
 	}
 	handlers.render(response, status, "team", teamPageData{
-		Team:      team,
-		CSRFToken: token,
-		Error:     message,
-		InviteURL: inviteURL,
+		Team:           team,
+		CSRFToken:      token,
+		Error:          message,
+		InviteURL:      inviteURL,
+		CanCollaborate: entitlements.ForPlan(organization.Plan).CanCollaborate,
 	})
 }
 
 func collaborationErrorStatus(err error) int {
-	if errors.Is(err, organizations.ErrForbidden) {
+	if errors.Is(err, organizations.ErrForbidden) || errors.Is(err, organizations.ErrPlanUnavailable) {
 		return http.StatusForbidden
 	}
 	return http.StatusUnprocessableEntity

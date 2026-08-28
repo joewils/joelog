@@ -250,6 +250,20 @@ func (manager *MariaDBManager) ProvisionOrganization(ctx context.Context, organi
 	`, organizationID); err != nil {
 		return fmt.Errorf("initialize organization audit chain: %w", err)
 	}
+	if _, err := transaction.ExecContext(ctx, `
+		INSERT INTO organization_subscriptions (organization_id, plan, status)
+		VALUES (?, 'starter', 'active')
+		ON DUPLICATE KEY UPDATE organization_id = VALUES(organization_id)
+	`, organizationID); err != nil {
+		return fmt.Errorf("initialize organization subscription: %w", err)
+	}
+	if _, err := transaction.ExecContext(ctx, `
+		INSERT INTO organization_usage (organization_id)
+		VALUES (?)
+		ON DUPLICATE KEY UPDATE organization_id = VALUES(organization_id)
+	`, organizationID); err != nil {
+		return fmt.Errorf("initialize organization usage: %w", err)
+	}
 	if err := transaction.Commit(); err != nil {
 		return fmt.Errorf("commit organization provisioning: %w", err)
 	}

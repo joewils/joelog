@@ -10,6 +10,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/joewils/joeffl/internal/entitlements"
 	"image"
 	"image/draw"
 	"image/png"
@@ -143,6 +144,13 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 		return ReportRun{}, fmt.Errorf("begin report request: %w", err)
 	}
 	defer tx.Rollback()
+	plan, err := entitlements.LoadForUpdate(ctx, tx, service.store.OrganizationID(), service.now())
+	if err != nil {
+		return ReportRun{}, err
+	}
+	if plan.Plan == entitlements.PlanStarter && (reportKind != "collection_inventory" || format != "csv") {
+		return ReportRun{}, ErrPlanUnavailable
+	}
 	var bookName string
 	if err := tx.QueryRowContext(ctx, `
 		SELECT display_name

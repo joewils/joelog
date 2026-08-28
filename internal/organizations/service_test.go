@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
 	"github.com/joewils/joeffl/internal/platform/database/dbtest"
@@ -47,6 +48,9 @@ func TestCreateProvisionsTenantAndScopesOrganizationLists(t *testing.T) {
 	}
 	if len(firstOrganizations) != 1 || firstOrganizations[0].ID != firstOrganization.ID || firstOrganizations[0].Role != "owner" {
 		t.Fatalf("expected only first owner organization, got %#v", firstOrganizations)
+	}
+	if firstOrganizations[0].Plan != entitlements.PlanStarter {
+		t.Fatalf("new organization plan=%q, want Starter", firstOrganizations[0].Plan)
 	}
 	secondOrganizations, err := service.ListForUser(context.Background(), secondOwner.ID)
 	if err != nil {
@@ -98,6 +102,13 @@ func TestForUserRequiresExactActiveMembership(t *testing.T) {
 	}
 	if _, err := service.ForUser(context.Background(), other.ID, organization.ID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected unrelated user denial, got %v", err)
+	}
+	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, organization.ID); err != nil {
+		t.Fatalf("upgrade organization: %v", err)
+	}
+	resolved, err = service.ForUser(context.Background(), owner.ID, organization.ID)
+	if err != nil || resolved.Plan != entitlements.PlanCollectorPlus {
+		t.Fatalf("resolve upgraded organization plan=%q error=%v", resolved.Plan, err)
 	}
 }
 

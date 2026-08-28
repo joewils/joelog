@@ -18,6 +18,7 @@ var (
 	ErrAuditClosed       = errors.New("inventory audit is completed")
 	ErrAuditItemNotFound = errors.New("inventory audit item not found")
 	ErrReportNotFound    = errors.New("report not found")
+	ErrPlanUnavailable   = errors.New("report requires a Collector plan")
 	ErrGrantNotFound     = errors.New("inspector grant not found")
 	ErrNoActiveGrant     = errors.New("no active inspector grant")
 )

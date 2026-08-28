@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 var (
@@ -109,6 +110,22 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 		return Record{}, fmt.Errorf("begin acquisition: %w", err)
 	}
 	defer tx.Rollback()
+	plan, err := entitlements.LoadForUpdate(ctx, tx, service.store.OrganizationID(), service.now())
+	if err != nil {
+		return Record{}, err
+	}
+	var lifetimeCount int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT lifetime_firearm_count
+		FROM organization_usage
+		WHERE organization_id = ?
+		FOR UPDATE
+	`, service.store.OrganizationID()).Scan(&lifetimeCount); err != nil {
+		return Record{}, fmt.Errorf("load organization firearm usage: %w", err)
+	}
+	if plan.LifetimeFirearmLimit > 0 && lifetimeCount >= plan.LifetimeFirearmLimit {
+		return Record{}, ErrLifetimeLimit
+	}
 	if exists, err := activeBookExists(ctx, tx, service.store.OrganizationID(), normalized.BookID); err != nil {
 		return Record{}, err
 	} else if !exists {
@@ -149,6 +166,13 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 		VALUES (?, ?, ?, ?, 'on_hand', 1, ?)
 	`, service.store.OrganizationID(), recordID.String(), normalized.BookID, recordNumber, service.actorID); err != nil {
 		return Record{}, fmt.Errorf("create firearm record: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE organization_usage
+		SET lifetime_firearm_count = lifetime_firearm_count + 1, updated_at = DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ')
+		WHERE organization_id = ?
+	`, service.store.OrganizationID()); err != nil {
+		return Record{}, fmt.Errorf("increment organization firearm usage: %w", err)
 	}
 	if err := insertRecordVersion(ctx, tx, service.store.OrganizationID(), recordVersionInput{
 		RecordID: recordID.String(), Version: 1, ChangeKind: "acquisition",

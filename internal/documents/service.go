@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/auditlog"
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
@@ -27,6 +28,8 @@ var (
 	ErrNotFound        = errors.New("document not found")
 	ErrIntegrity       = errors.New("document content integrity check failed")
 	ErrRetentionActive = errors.New("document retention period has not elapsed")
+	ErrPlanUnavailable = errors.New("document uploads require a Collector plan")
+	ErrStorageLimit    = errors.New("document storage limit reached")
 )
 
 type ObjectStore interface {
@@ -124,13 +127,18 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 		StorageKey: service.store.OrganizationID() + "/" + documentID.String(),
 		UploadedBy: service.actorID, RetentionUntil: retainedIndefinitely,
 	}
+	if err := service.reserveStorage(ctx, document.ID, document.ByteSize); err != nil {
+		return Document{}, err
+	}
 	if err := service.objects.Put(ctx, document.StorageKey, input.Content); err != nil {
+		service.releaseStorage(context.Background(), document.ID)
 		return Document{}, fmt.Errorf("store document: %w", err)
 	}
 	committed := false
 	defer func() {
 		if !committed {
 			_ = service.objects.Delete(context.Background(), document.StorageKey)
+			service.releaseStorage(context.Background(), document.ID)
 		}
 	}()
 	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -138,6 +146,18 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 		return Document{}, fmt.Errorf("begin document upload: %w", err)
 	}
 	defer tx.Rollback()
+	var reservedBytes int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT byte_size
+		FROM document_storage_reservations
+		WHERE organization_id = ? AND id = ?
+		FOR UPDATE
+	`, service.store.OrganizationID(), document.ID).Scan(&reservedBytes); err != nil {
+		return Document{}, fmt.Errorf("load document storage reservation: %w", err)
+	}
+	if reservedBytes != document.ByteSize {
+		return Document{}, errors.New("document storage reservation does not match upload")
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO documents (
 			organization_id, id, firearm_id, original_filename, content_type, byte_size, content_sha256,
@@ -157,11 +177,119 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 	}); err != nil {
 		return Document{}, err
 	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE organization_usage
+		SET document_bytes = document_bytes + ?,
+		    reserved_document_bytes = reserved_document_bytes - ?,
+		    updated_at = DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ')
+		WHERE organization_id = ?
+	`, document.ByteSize, document.ByteSize, service.store.OrganizationID()); err != nil {
+		return Document{}, fmt.Errorf("commit document storage usage: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM document_storage_reservations WHERE organization_id = ? AND id = ?`, service.store.OrganizationID(), document.ID); err != nil {
+		return Document{}, fmt.Errorf("remove document storage reservation: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return Document{}, fmt.Errorf("commit document upload: %w", err)
 	}
 	committed = true
 	return document, nil
+}
+
+func (service *Service) reserveStorage(ctx context.Context, reservationID string, byteSize int64) error {
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin document storage reservation: %w", err)
+	}
+	defer tx.Rollback()
+	plan, err := entitlements.LoadForUpdate(ctx, tx, service.store.OrganizationID(), service.now())
+	if err != nil {
+		return err
+	}
+	if !plan.CanUploadDocuments {
+		return ErrPlanUnavailable
+	}
+	var committedBytes, reservedBytes int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT document_bytes, reserved_document_bytes
+		FROM organization_usage
+		WHERE organization_id = ?
+		FOR UPDATE
+	`, service.store.OrganizationID()).Scan(&committedBytes, &reservedBytes); err != nil {
+		return fmt.Errorf("load organization document usage: %w", err)
+	}
+	now := service.now().UTC()
+	var expiredBytes int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(byte_size), 0)
+		FROM document_storage_reservations
+		WHERE organization_id = ? AND expires_at <= ?
+	`, service.store.OrganizationID(), now.Format(time.RFC3339Nano)).Scan(&expiredBytes); err != nil {
+		return fmt.Errorf("load expired document reservations: %w", err)
+	}
+	if expiredBytes > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM document_storage_reservations WHERE organization_id = ? AND expires_at <= ?`, service.store.OrganizationID(), now.Format(time.RFC3339Nano)); err != nil {
+			return fmt.Errorf("remove expired document reservations: %w", err)
+		}
+		if expiredBytes > reservedBytes {
+			reservedBytes = 0
+		} else {
+			reservedBytes -= expiredBytes
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE organization_usage SET reserved_document_bytes = ? WHERE organization_id = ?`, reservedBytes, service.store.OrganizationID()); err != nil {
+			return fmt.Errorf("reconcile expired document reservations: %w", err)
+		}
+	}
+	if committedBytes+reservedBytes+byteSize > plan.DocumentByteLimit {
+		return ErrStorageLimit
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO document_storage_reservations (organization_id, id, byte_size, expires_at)
+		VALUES (?, ?, ?, ?)
+	`, service.store.OrganizationID(), reservationID, byteSize, now.Add(15*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		return fmt.Errorf("create document storage reservation: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE organization_usage
+		SET reserved_document_bytes = reserved_document_bytes + ?, updated_at = DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ')
+		WHERE organization_id = ?
+	`, byteSize, service.store.OrganizationID()); err != nil {
+		return fmt.Errorf("reserve organization document usage: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit document storage reservation: %w", err)
+	}
+	return nil
+}
+
+func (service *Service) releaseStorage(ctx context.Context, reservationID string) {
+	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	var byteSize int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT byte_size FROM document_storage_reservations
+		WHERE organization_id = ? AND id = ? FOR UPDATE
+	`, service.store.OrganizationID(), reservationID).Scan(&byteSize)
+	if errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM document_storage_reservations WHERE organization_id = ? AND id = ?`, service.store.OrganizationID(), reservationID); err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE organization_usage
+		SET reserved_document_bytes = reserved_document_bytes - ?, updated_at = DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ')
+		WHERE organization_id = ?
+	`, byteSize, service.store.OrganizationID()); err != nil {
+		return
+	}
+	_ = tx.Commit()
 }
 
 func (service *Service) ListForFirearm(ctx context.Context, firearmID string) ([]Document, error) {

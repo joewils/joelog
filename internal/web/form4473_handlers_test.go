@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 var form4473LocationPattern = regexp.MustCompile(`/app/forms-4473/([0-9a-f-]{36})`)
@@ -93,6 +95,7 @@ func TestForm4473GuestRoleDenied(t *testing.T) {
 	server := authenticatedTestServer(t, false)
 	ownerSession, ownerCSRF := registerBrowserUser(t, server, "form-owner@example.com", "Form Owner")
 	createBrowserOrganization(t, server, ownerSession, ownerCSRF, "Form FFL", "form-ffl")
+	setBrowserOrganizationPlan(t, server, "form-ffl", entitlements.PlanCollectorPlus)
 	ownerCookies := []*http.Cookie{ownerSession, ownerCSRF}
 	dashboard := performRequest(t, server, http.MethodGet, "/app", nil, ownerCookies)
 	organizationMatch := teamLinkPattern.FindStringSubmatch(dashboard.Body.String())

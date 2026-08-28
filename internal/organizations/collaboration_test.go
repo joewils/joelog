@@ -57,6 +57,21 @@ func TestInvitationAcceptanceIsEmailBoundAndSingleUse(t *testing.T) {
 	}
 }
 
+func TestStarterPlanCannotInvite(t *testing.T) {
+	manager := openTestManager(t)
+	owner, organization := createOwnerOrganization(t, manager, "starter@example.com", "starter-ffl")
+	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, organization.ID); err != nil {
+		t.Fatalf("set Starter plan: %v", err)
+	}
+	service := NewCollaborationService(manager.Control())
+	_, err := service.Invite(context.Background(), InviteInput{
+		ActorUserID: owner.ID, OrganizationID: organization.ID, Email: "member@example.com", Role: RoleGuest,
+	})
+	if !errors.Is(err, ErrPlanUnavailable) {
+		t.Fatalf("Starter invitation error=%v, want plan denial", err)
+	}
+}
+
 func TestConcurrentInvitationAcceptanceIsSingleUse(t *testing.T) {
 	manager := openTestManager(t)
 	owner, organization := createOwnerOrganization(t, manager, "owner@example.com", "owner-ffl")
@@ -317,6 +332,9 @@ func createOwnerOrganization(t *testing.T, manager *platformdb.MariaDBManager, e
 	})
 	if err != nil {
 		t.Fatalf("create owner organization: %v", err)
+	}
+	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, organization.ID); err != nil {
+		t.Fatalf("set collaboration test plan: %v", err)
 	}
 	return owner, organization
 }

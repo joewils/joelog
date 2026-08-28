@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joewils/joeffl/internal/documents"
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 )
@@ -51,20 +52,21 @@ type contactsPageData struct {
 }
 
 type recordPageData struct {
-	OrganizationName  string
-	CSRFToken         string
-	CanWrite          bool
-	CanViewLocations  bool
-	CanReportIncident bool
-	Record            inventory.Record
-	History           []inventory.RecordVersion
-	Possession        inventory.PossessionState
-	PossessionHistory []inventory.PossessionEvent
-	Locations         []inventory.StorageLocation
-	Documents         []documents.Document
-	Contacts          []inventory.Contact
-	PurchasePrice     string
-	Error             string
+	OrganizationName   string
+	CSRFToken          string
+	CanWrite           bool
+	CanViewLocations   bool
+	CanReportIncident  bool
+	CanUploadDocuments bool
+	Record             inventory.Record
+	History            []inventory.RecordVersion
+	Possession         inventory.PossessionState
+	PossessionHistory  []inventory.PossessionEvent
+	Locations          []inventory.StorageLocation
+	Documents          []documents.Document
+	Contacts           []inventory.Contact
+	PurchasePrice      string
+	Error              string
 }
 
 func (handlers *authHandlers) registerInventory(mux *http.ServeMux) {
@@ -436,10 +438,12 @@ func (handlers *authHandlers) renderRecord(response http.ResponseWriter, request
 		return
 	}
 	organization := currentOrganization(request.Context())
+	plan := entitlements.ForPlan(organization.Plan)
 	handlers.render(response, status, "record", recordPageData{
 		OrganizationName: organization.DisplayName, CSRFToken: token,
 		CanWrite: role.CanWriteInventory(), CanViewLocations: role.CanViewLocations(), CanReportIncident: role.CanReportPossessionIncident(), Record: record,
-		History: history, Possession: possession, PossessionHistory: possessionHistory, Locations: locations,
+		CanUploadDocuments: role.CanWriteInventory() && plan.CanUploadDocuments,
+		History:            history, Possession: possession, PossessionHistory: possessionHistory, Locations: locations,
 		Documents: recordDocuments, Contacts: contacts, PurchasePrice: formatMoneyInput(record.PurchasePriceCents), Error: message,
 	})
 }

@@ -34,7 +34,7 @@ func TestWelcomePage(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, response.Code)
 	}
-	for _, content := range []string{"JoeLog", "Personal firearm collections", "family and close friends", "Data encryption", "Privacy", "Role-based access", "Logical tenant isolation"} {
+	for _, content := range []string{"JoeLog", "Personal firearm collections", "family and close friends", "Data encryption", "Privacy", "Role-based access", "Logical tenant isolation", "Provenance with a purpose", "Insurance readiness", "Estate continuity", "ATF-informed recordkeeping", "Built with regulated-record discipline", "not currently an ATF-compliant electronic recordkeeping system", "Annual plans", "Starter features", "Collector features", "Collector Plus features", "$30", "$100", "Regulated FFL recordkeeping will be priced separately"} {
 		if !strings.Contains(response.Body.String(), content) {
 			t.Fatalf("expected welcome page to contain %q", content)
 		}

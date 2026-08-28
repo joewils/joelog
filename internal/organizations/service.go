@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 type TenantProvisioner interface {
@@ -29,6 +30,9 @@ type Organization struct {
 	TimeZone    string
 	Status      string
 	Role        string
+	Plan        entitlements.Plan
+	PlanStatus  string
+	PeriodEnd   string
 	CreatedAt   string
 	UpdatedAt   string
 }
@@ -119,9 +123,12 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 	}
 
 	rows, err := service.db.QueryContext(ctx, `
-		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role, o.created_at, o.updated_at
+		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role,
+		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
+		       o.created_at, o.updated_at
 		FROM organizations o
 		JOIN memberships m ON m.organization_id = o.id
+		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
 		WHERE m.user_id = ? AND o.status = 'active'
 		ORDER BY o.display_name COLLATE utf8mb4_unicode_ci, o.id
 	`, userID)
@@ -140,10 +147,17 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 			&organization.TimeZone,
 			&organization.Status,
 			&organization.Role,
+			&organization.Plan,
+			&organization.PlanStatus,
+			&organization.PeriodEnd,
 			&organization.CreatedAt,
 			&organization.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan user organization: %w", err)
+		}
+		organization.Plan = entitlements.EffectivePlan(organization.Plan, organization.PlanStatus, organization.PeriodEnd, time.Now())
+		if organization.Role != string(RoleOwner) && !entitlements.ForPlan(organization.Plan).CanCollaborate {
+			continue
 		}
 		organizations = append(organizations, organization)
 	}
@@ -162,9 +176,12 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 	}
 	var organization Organization
 	err := service.db.QueryRowContext(ctx, `
-		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role, o.created_at, o.updated_at
+		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role,
+		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
+		       o.created_at, o.updated_at
 		FROM organizations o
 		JOIN memberships m ON m.organization_id = o.id
+		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
 		WHERE o.id = ? AND m.user_id = ? AND o.status = 'active'
 	`, organizationID, userID).Scan(
 		&organization.ID,
@@ -173,6 +190,9 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 		&organization.TimeZone,
 		&organization.Status,
 		&organization.Role,
+		&organization.Plan,
+		&organization.PlanStatus,
+		&organization.PeriodEnd,
 		&organization.CreatedAt,
 		&organization.UpdatedAt,
 	)
@@ -181,6 +201,10 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 	}
 	if err != nil {
 		return Organization{}, fmt.Errorf("load user organization: %w", err)
+	}
+	organization.Plan = entitlements.EffectivePlan(organization.Plan, organization.PlanStatus, organization.PeriodEnd, time.Now())
+	if organization.Role != string(RoleOwner) && !entitlements.ForPlan(organization.Plan).CanCollaborate {
+		return Organization{}, ErrForbidden
 	}
 	return organization, nil
 }

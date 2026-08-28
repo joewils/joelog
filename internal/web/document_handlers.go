@@ -85,7 +85,7 @@ func requestDocumentService(handlers *authHandlers, request *http.Request) (*doc
 }
 
 func documentErrorStatus(err error) int {
-	if errors.Is(err, documents.ErrForbidden) {
+	if errors.Is(err, documents.ErrForbidden) || errors.Is(err, documents.ErrPlanUnavailable) {
 		return http.StatusForbidden
 	}
 	if errors.Is(err, documents.ErrNotFound) {

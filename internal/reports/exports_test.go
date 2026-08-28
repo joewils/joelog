@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,22 @@ func TestQueuedExportsReconcileWithCurrentRecordsAndLockArtifacts(t *testing.T) 
 	}
 	if !bytes.HasPrefix(labelArtifact.Content, []byte("%PDF")) || labelArtifact.RowCount != 2 {
 		t.Fatalf("expected two-record barcode PDF, got %d bytes and %d rows", len(labelArtifact.Content), labelArtifact.RowCount)
+	}
+}
+
+func TestStarterCanRequestOnlyCSVCollectionInventory(t *testing.T) {
+	fixture := newReportsFixture(t, 1)
+	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, fixture.store.OrganizationID()); err != nil {
+		t.Fatalf("set Starter plan: %v", err)
+	}
+	if _, err := fixture.service.RequestCollectionInventoryReport(context.Background(), fixture.book.ID, "csv", false); err != nil {
+		t.Fatalf("request Starter CSV inventory: %v", err)
+	}
+	if _, err := fixture.service.RequestCollectionInventoryReport(context.Background(), fixture.book.ID, "pdf", false); !errors.Is(err, ErrPlanUnavailable) {
+		t.Fatalf("request Starter PDF error=%v, want plan denial", err)
+	}
+	if _, err := fixture.service.RequestBoundBookReport(context.Background(), fixture.book.ID, "csv"); !errors.Is(err, ErrPlanUnavailable) {
+		t.Fatalf("request Starter bound book error=%v, want plan denial", err)
 	}
 }
 
