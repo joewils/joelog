@@ -24,8 +24,7 @@ make dev
 
 Open <http://localhost:8080>. `make dev` starts a disposable MariaDB 11.8
 container, applies the embedded schema, seeds `Test Organization`, and stops the
-container when the server exits. Sign in as `joe@joecode.com` (administrator) or
-`amy@joecode.com` (collaborator) with password `LongP@ssw0rd`. The seed contains
+container when the server exits. The seed contains
 seven rifles and six pistols and is safe to rerun with
 `bin/joeffl-admin seed-development`. To use an existing MariaDB instance,
 configure and export the `MARIADB_*` variables from [.env.example](.env.example),
