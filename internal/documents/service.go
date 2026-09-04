@@ -368,7 +368,8 @@ func (service *Service) DeleteExpired(ctx context.Context, documentID string) er
 	}
 	defer tx.Rollback()
 	var storageKey, retentionUntil string
-	if err := tx.QueryRowContext(ctx, `SELECT storage_key, retention_until FROM documents WHERE organization_id = ? AND id = ? AND deleted_at IS NULL`, service.store.OrganizationID(), documentID).Scan(&storageKey, &retentionUntil); errors.Is(err, sql.ErrNoRows) {
+	var byteSize int64
+	if err := tx.QueryRowContext(ctx, `SELECT storage_key, retention_until, byte_size FROM documents WHERE organization_id = ? AND id = ? AND deleted_at IS NULL`, service.store.OrganizationID(), documentID).Scan(&storageKey, &retentionUntil, &byteSize); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return fmt.Errorf("load retained document: %w", err)
@@ -383,6 +384,13 @@ func (service *Service) DeleteExpired(ctx context.Context, documentID string) er
 	deletedAt := service.now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `UPDATE documents SET deleted_at = ?, deleted_by_user_id = ? WHERE organization_id = ? AND id = ?`, deletedAt, service.actorID, service.store.OrganizationID(), documentID); err != nil {
 		return fmt.Errorf("tombstone document: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE organization_usage
+		SET document_bytes = document_bytes - ?, updated_at = DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ')
+		WHERE organization_id = ? AND document_bytes >= ?
+	`, byteSize, service.store.OrganizationID(), byteSize); err != nil {
+		return fmt.Errorf("release document storage usage: %w", err)
 	}
 	if err := service.appendAudit(ctx, tx, "document.deleted", documentID, map[string]any{"deleted_at": deletedAt}); err != nil {
 		return err

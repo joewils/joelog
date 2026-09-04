@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/organizations"
 )
 
@@ -176,6 +177,72 @@ func TestStarterLifetimeFirearmLimit(t *testing.T) {
 	}
 	if recordCount != 0 || nextRecordNumber != 1 {
 		t.Fatalf("denied acquisition changed records=%d next_record_number=%d", recordCount, nextRecordNumber)
+	}
+}
+
+func TestUsageReconciliationDetectsDrift(t *testing.T) {
+	manager := inventoryTestManager(t)
+	store := provisionInventoryTenant(t, manager, firstOrganizationID, "usage-reconciliation")
+	defer store.Close()
+	if err := entitlements.CheckUsage(context.Background(), store.DB(), firstOrganizationID); err != nil {
+		t.Fatalf("check reconciled usage: %v", err)
+	}
+	if _, err := store.DB().Exec(`UPDATE organization_usage SET lifetime_firearm_count = 1 WHERE organization_id = ?`, firstOrganizationID); err != nil {
+		t.Fatalf("create usage drift: %v", err)
+	}
+	var drift *entitlements.UsageDriftError
+	if err := entitlements.CheckUsage(context.Background(), store.DB(), firstOrganizationID); !errors.As(err, &drift) {
+		t.Fatalf("usage check error=%v, want drift", err)
+	}
+}
+
+func TestConcurrentStarterAcquisitionsCannotExceedLifetimeLimit(t *testing.T) {
+	manager := inventoryTestManager(t)
+	store := provisionInventoryTenant(t, manager, firstOrganizationID, "concurrent-starter-limit")
+	defer store.Close()
+	service, _ := NewService(store, ownerID, organizations.RoleOwner)
+	book, contact := createRecordFixtures(t, service)
+	if _, err := store.DB().Exec(`UPDATE organization_usage SET lifetime_firearm_count = 24 WHERE organization_id = ?`, firstOrganizationID); err != nil {
+		t.Fatalf("set Starter usage: %v", err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var workers sync.WaitGroup
+	for index := range 2 {
+		workers.Add(1)
+		go func(index int) {
+			defer workers.Done()
+			<-start
+			_, err := service.Acquire(context.Background(), AcquisitionInput{
+				BookID: book.ID, SerialNumber: fmt.Sprintf("LIMIT-CONCURRENT-%d", index),
+				Manufacturer: "Maker", Model: "Model", Caliber: "9mm", FirearmType: "Pistol",
+				AcquisitionDate: "2026-08-28", AcquisitionContactID: contact.ID,
+			})
+			results <- err
+		}(index)
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+
+	var succeeded, limited int
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrLifetimeLimit):
+			limited++
+		default:
+			t.Fatalf("unexpected concurrent acquisition error: %v", err)
+		}
+	}
+	if succeeded != 1 || limited != 1 {
+		t.Fatalf("concurrent Starter acquisitions succeeded=%d limited=%d", succeeded, limited)
+	}
+	var lifetimeCount int64
+	if err := store.DB().QueryRow(`SELECT lifetime_firearm_count FROM organization_usage WHERE organization_id = ?`, firstOrganizationID).Scan(&lifetimeCount); err != nil || lifetimeCount != 25 {
+		t.Fatalf("lifetime count=%d error=%v, want 25", lifetimeCount, err)
 	}
 }
 

@@ -3,6 +3,7 @@ package documents
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/joewils/joeffl/internal/entitlements"
@@ -120,6 +121,76 @@ func TestUploadEnforcesPlanAndStorageLimit(t *testing.T) {
 	}
 	if reservations != 0 || reservedBytes != 0 {
 		t.Fatalf("denied upload retained reservations=%d bytes=%d", reservations, reservedBytes)
+	}
+}
+
+func TestConcurrentStorageReservationsCannotExceedQuota(t *testing.T) {
+	fixture := newDocumentsFixture(t, documentsOrganizationID)
+	const reservationSize int64 = 1024
+	if _, err := fixture.manager.Control().Exec(`
+		UPDATE organization_usage SET document_bytes = ? WHERE organization_id = ?
+	`, entitlements.CollectorDocumentBytes-reservationSize, documentsOrganizationID); err != nil {
+		t.Fatalf("set Collector storage usage: %v", err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var workers sync.WaitGroup
+	for _, reservationID := range []string{
+		"018f47f0-7b5a-7c36-a9a1-ec295b719320",
+		"018f47f0-7b5a-7c36-a9a1-ec295b719321",
+	} {
+		workers.Add(1)
+		go func(reservationID string) {
+			defer workers.Done()
+			<-start
+			results <- fixture.service.reserveStorage(context.Background(), reservationID, reservationSize)
+		}(reservationID)
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+
+	var succeeded, limited int
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrStorageLimit):
+			limited++
+		default:
+			t.Fatalf("unexpected concurrent reservation error: %v", err)
+		}
+	}
+	if succeeded != 1 || limited != 1 {
+		t.Fatalf("concurrent reservations succeeded=%d limited=%d", succeeded, limited)
+	}
+	var reservations, reservedBytes int64
+	if err := fixture.store.DB().QueryRow(`
+		SELECT COUNT(*), COALESCE(SUM(byte_size), 0)
+		FROM document_storage_reservations WHERE organization_id = ?
+	`, documentsOrganizationID).Scan(&reservations, &reservedBytes); err != nil {
+		t.Fatalf("load reservations: %v", err)
+	}
+	if reservations != 1 || reservedBytes != reservationSize {
+		t.Fatalf("reservations=%d reserved bytes=%d", reservations, reservedBytes)
+	}
+}
+
+func TestDowngradePreservesExistingDocumentDownload(t *testing.T) {
+	fixture := newDocumentsFixture(t, documentsOrganizationID)
+	document, err := fixture.service.Upload(context.Background(), UploadInput{
+		FirearmID: fixture.firearm.ID, Filename: "retained.pdf", Content: []byte("%PDF-1.4\nretained after downgrade\n%%EOF"),
+	})
+	if err != nil {
+		t.Fatalf("upload before downgrade: %v", err)
+	}
+	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, documentsOrganizationID); err != nil {
+		t.Fatalf("downgrade organization: %v", err)
+	}
+	artifact, err := fixture.service.Download(context.Background(), document.ID)
+	if err != nil || artifact.ID != document.ID {
+		t.Fatalf("download after downgrade: artifact=%#v error=%v", artifact.Document, err)
 	}
 }
 

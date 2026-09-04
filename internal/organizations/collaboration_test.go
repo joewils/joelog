@@ -72,6 +72,36 @@ func TestStarterPlanCannotInvite(t *testing.T) {
 	}
 }
 
+func TestCollaborationSuspendsAndRestoresWithPlan(t *testing.T) {
+	manager := openTestManager(t)
+	owner, organization := createOwnerOrganization(t, manager, "restore-owner@example.com", "restore-ffl")
+	member := createUser(t, manager, "restore-member@example.com")
+	collaboration := NewCollaborationService(manager.Control())
+	invitation, err := collaboration.Invite(context.Background(), InviteInput{
+		ActorUserID: owner.ID, OrganizationID: organization.ID, Email: member.Email, Role: RoleCollaborator,
+	})
+	if err != nil {
+		t.Fatalf("invite collaborator: %v", err)
+	}
+	if _, err := collaboration.Accept(context.Background(), invitation.Token, member.ID); err != nil {
+		t.Fatalf("accept collaboration: %v", err)
+	}
+	service := NewService(manager.Control(), manager)
+	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, organization.ID); err != nil {
+		t.Fatalf("downgrade organization: %v", err)
+	}
+	if _, err := service.ForUser(context.Background(), member.ID, organization.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("member access after downgrade error=%v, want forbidden", err)
+	}
+	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, organization.ID); err != nil {
+		t.Fatalf("restore organization plan: %v", err)
+	}
+	resolved, err := service.ForUser(context.Background(), member.ID, organization.ID)
+	if err != nil || resolved.Role != string(RoleCollaborator) {
+		t.Fatalf("restored collaboration=%#v error=%v", resolved, err)
+	}
+}
+
 func TestConcurrentInvitationAcceptanceIsSingleUse(t *testing.T) {
 	manager := openTestManager(t)
 	owner, organization := createOwnerOrganization(t, manager, "owner@example.com", "owner-ffl")
