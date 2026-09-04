@@ -112,6 +112,36 @@ func TestSessionIsHostScopedExpiringAndRevocable(t *testing.T) {
 	}
 }
 
+func TestSuspendedUserCannotAuthenticateOrUseSession(t *testing.T) {
+	service := testAuthService(t, nil)
+	user, err := service.Register(context.Background(), RegistrationInput{
+		Email: "suspended@example.com", DisplayName: "Suspended User", Password: "correct horse battery staple",
+	})
+	if err != nil {
+		t.Fatalf("register user: %v", err)
+	}
+	session, err := service.StartSession(context.Background(), user.ID, "app.example.com")
+	if err != nil {
+		t.Fatalf("start session: %v", err)
+	}
+	if _, err := service.db.Exec(`
+		UPDATE users SET status = 'suspended', suspended_at = '2026-09-04T00:00:00.000000Z',
+		       suspension_reason = 'Test suspension', version = version + 1
+		WHERE id = ?
+	`, user.ID); err != nil {
+		t.Fatalf("suspend user: %v", err)
+	}
+	if _, err := service.Authenticate(context.Background(), user.Email, "correct horse battery staple"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected suspended credential rejection, got %v", err)
+	}
+	if _, err := service.AuthenticateSession(context.Background(), session.Token, "app.example.com"); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("expected suspended session rejection, got %v", err)
+	}
+	if _, err := service.StartSession(context.Background(), user.ID, "app.example.com"); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("expected suspended session creation rejection, got %v", err)
+	}
+}
+
 func TestRegisterRejectsShortPassword(t *testing.T) {
 	service := testAuthService(t, nil)
 	if _, err := service.Register(context.Background(), RegistrationInput{

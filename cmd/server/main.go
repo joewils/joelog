@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joewils/joeffl/internal/administration"
+	"github.com/joewils/joeffl/internal/adminweb"
 	"github.com/joewils/joeffl/internal/config"
 	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
@@ -84,22 +86,39 @@ func main() {
 		}
 	}
 
+	publicHandler := web.NewServer(web.Dependencies{
+		HealthChecker:   databaseManager,
+		Logger:          logger,
+		Auth:            authService,
+		Organizations:   organizationService,
+		Collaboration:   collaborationService,
+		Tenants:         databaseManager,
+		DocumentObjects: objectStore,
+		Mailer:          mailer,
+		PublicBaseURL:   cfg.PublicBaseURL,
+		Form4473Key:     cfg.Form4473Key,
+		ExposeDevTokens: cfg.ExposeDevTokens,
+		SecureCookies:   cfg.SecureCookies,
+	})
+	var rootHandler http.Handler = publicHandler
+	if cfg.AdminHost != "" {
+		administrationService, err := administration.NewService(databaseManager.Control(), authService, databaseManager)
+		if err != nil {
+			logger.Error("create administration service", "error", err)
+			os.Exit(1)
+		}
+		adminHandler := adminweb.NewServer(adminweb.Dependencies{
+			Service: administrationService, Logger: logger, Mailer: mailer,
+			PublicBaseURL: cfg.PublicBaseURL, SecureCookies: cfg.SecureCookies,
+			MutationsEnabled: cfg.AdminMutations,
+		})
+		sharedAdminHost := cfg.Environment == "development" || cfg.Environment == "test"
+		rootHandler = adminweb.RouteByHost(cfg.AdminHost, sharedAdminHost, adminHandler, publicHandler)
+	}
+
 	server := &http.Server{
-		Addr: cfg.HTTPAddress,
-		Handler: web.NewServer(web.Dependencies{
-			HealthChecker:   databaseManager,
-			Logger:          logger,
-			Auth:            authService,
-			Organizations:   organizationService,
-			Collaboration:   collaborationService,
-			Tenants:         databaseManager,
-			DocumentObjects: objectStore,
-			Mailer:          mailer,
-			PublicBaseURL:   cfg.PublicBaseURL,
-			Form4473Key:     cfg.Form4473Key,
-			ExposeDevTokens: cfg.ExposeDevTokens,
-			SecureCookies:   cfg.SecureCookies,
-		}),
+		Addr:              cfg.HTTPAddress,
+		Handler:           rootHandler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

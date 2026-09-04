@@ -37,6 +37,9 @@ type Config struct {
 	S3Secure           bool
 	SecureCookies      bool
 	PublicBaseURL      string
+	AdminBaseURL       string
+	AdminHost          string
+	AdminMutations     bool
 	MFAEncryptionKey   []byte
 	Form4473Key        []byte
 	SMTPAddress        string
@@ -97,6 +100,17 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	publicBaseURL := strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:8080"), "/")
+	adminBaseURLDefault := ""
+	if environment == "development" || environment == "test" {
+		adminBaseURLDefault = publicBaseURL
+	}
+	adminBaseURL := strings.TrimRight(strings.TrimSpace(envOrDefault("ADMIN_BASE_URL", adminBaseURLDefault)), "/")
+	adminMutations, err := strconv.ParseBool(envOrDefault("ADMIN_MUTATIONS_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse ADMIN_MUTATIONS_ENABLED: %w", err)
+	}
+
 	cfg := Config{
 		Environment:        environment,
 		HTTPAddress:        envOrDefault("HTTP_ADDRESS", ":8080"),
@@ -121,7 +135,9 @@ func Load() (Config, error) {
 		S3SecretKey:        os.Getenv("S3_SECRET_KEY"),
 		S3Secure:           s3Secure,
 		SecureCookies:      secureCookies,
-		PublicBaseURL:      strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
+		PublicBaseURL:      publicBaseURL,
+		AdminBaseURL:       adminBaseURL,
+		AdminMutations:     adminMutations,
 		MFAEncryptionKey:   mfaEncryptionKey,
 		Form4473Key:        form4473Key,
 		SMTPAddress:        strings.TrimSpace(os.Getenv("SMTP_ADDRESS")),
@@ -168,6 +184,23 @@ func Load() (Config, error) {
 	baseURL, err := url.Parse(cfg.PublicBaseURL)
 	if err != nil || baseURL.Host == "" || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return Config{}, fmt.Errorf("PUBLIC_BASE_URL must be an absolute HTTP(S) URL without a query or fragment")
+	}
+	if cfg.AdminBaseURL != "" {
+		adminURL, err := url.Parse(cfg.AdminBaseURL)
+		if err != nil || adminURL.Host == "" || (adminURL.Scheme != "http" && adminURL.Scheme != "https") || adminURL.Path != "" || adminURL.RawQuery != "" || adminURL.Fragment != "" {
+			return Config{}, fmt.Errorf("ADMIN_BASE_URL must be an absolute HTTP(S) origin without a path, query, or fragment")
+		}
+		cfg.AdminHost = strings.ToLower(adminURL.Hostname())
+		if environment != "development" && environment != "test" {
+			if adminURL.Scheme != "https" {
+				return Config{}, fmt.Errorf("ADMIN_BASE_URL must use HTTPS outside development and test")
+			}
+			if strings.EqualFold(adminURL.Hostname(), baseURL.Hostname()) {
+				return Config{}, fmt.Errorf("ADMIN_BASE_URL must use a dedicated hostname outside development and test")
+			}
+		}
+	} else if cfg.AdminMutations {
+		return Config{}, fmt.Errorf("ADMIN_BASE_URL is required when ADMIN_MUTATIONS_ENABLED is true")
 	}
 	if environment != "development" && environment != "test" {
 		if cfg.MariaDBPassword == "" {

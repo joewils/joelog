@@ -23,6 +23,9 @@ func TestLoadDefaults(t *testing.T) {
 	if len(cfg.Form4473Key) != 32 {
 		t.Fatal("expected development Form 4473 encryption key")
 	}
+	if cfg.AdminHost != "localhost" || cfg.AdminMutations {
+		t.Fatalf("unexpected administration defaults: %#v", cfg)
+	}
 }
 
 func TestLoadUsesMariaDBSettings(t *testing.T) {
@@ -80,6 +83,23 @@ func TestLoadRejectsInvalidForm4473EncryptionKey(t *testing.T) {
 	t.Setenv("FORM_4473_ENCRYPTION_KEY", "too-short")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected invalid Form 4473 encryption key rejection")
+	}
+}
+
+func TestLoadRequiresDedicatedHTTPSAdminHostInProduction(t *testing.T) {
+	setProductionEnvironment(t)
+	t.Setenv("ADMIN_BASE_URL", "https://app.example.com")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected shared production admin hostname to be rejected")
+	}
+	t.Setenv("ADMIN_BASE_URL", "http://admin.example.com")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected insecure production admin URL to be rejected")
+	}
+	t.Setenv("ADMIN_BASE_URL", "https://admin.example.com")
+	cfg, err := Load()
+	if err != nil || cfg.AdminHost != "admin.example.com" {
+		t.Fatalf("expected dedicated admin host, config=%#v error=%v", cfg, err)
 	}
 }
 

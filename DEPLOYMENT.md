@@ -236,6 +236,8 @@ permissions. Configure the validated MariaDB connection contract directly:
 APP_ENV=production
 HTTP_ADDRESS=127.0.0.1:<proxy-port>
 PUBLIC_BASE_URL=https://logs.example.com
+ADMIN_BASE_URL=https://admin.logs.example.com
+ADMIN_MUTATIONS_ENABLED=false
 
 MARIADB_ADDRESS=<nfsn-database-host>:<port>
 MARIADB_DATABASE=<database-name>
@@ -272,6 +274,37 @@ SMTP_FROM='JoeLog <noreply@example.com>'
 Choose an unused NFSN proxy port from 1024 through 65535. `PUBLIC_BASE_URL` must
 be the canonical HTTPS origin without a query string or fragment.
 
+`ADMIN_BASE_URL` is optional and keeps the administration interface disabled
+when omitted. When enabled outside development and test, it must be a dedicated
+HTTPS hostname different from `PUBLIC_BASE_URL`. Configure that hostname and
+its TLS proxy to the same supervised daemon. Host routing sends the dedicated
+hostname only to the administration handler, while public hosts cannot reach
+`/admin`.
+
+Keep `ADMIN_MUTATIONS_ENABLED=false` for the initial read-only deployment. Set
+it to `true` only after the read-only interface, audit stream, operator access,
+and production-like restore have been reviewed. Restart the daemon after
+changing either administration setting.
+
+Before granting platform access, the operator must create a normal JoeLog
+account, verify its email address, and enable MFA. Bootstrap at least two named
+operators from the protected shell using exact emails or UUIDs:
+
+```sh
+/home/protected/joeffl/current/joeffl-admin \
+   grant-superuser first.operator@example.com --confirm 'Initial production operator'
+/home/protected/joeffl/current/joeffl-admin \
+   grant-superuser second.operator@example.com --confirm 'Secondary production operator'
+/home/protected/joeffl/current/joeffl-admin list-superusers
+/home/protected/joeffl/current/joeffl-admin verify-platform-audit
+```
+
+Privilege changes are CLI-only, require `--confirm` and a bounded reason, revoke
+active admin sessions when access is removed, and are recorded in the global
+hash-chained platform audit. The CLI refuses to revoke the last active super
+user. Use `revoke-superuser` immediately during operator offboarding and verify
+the platform audit afterward.
+
 Create `/home/protected/joeffl/run-joeffl.sh`:
 
 ```sh
@@ -291,14 +324,25 @@ foreground and delivers termination signals directly for graceful shutdown.
 In the NFSN member interface:
 
 1. Select a site type that supports arbitrary daemons and HTTP proxying.
-2. Add a daemon whose command is `/home/protected/joeffl/run-joeffl.sh` and whose
-   user is `web`.
-3. Proxy base path `/` to the loopback port in `HTTP_ADDRESS`. Assets are
-   embedded, so no application files need to be served from `public`.
-4. Attach the production hostname, configure DNS, and enable an NFSN-managed TLS
-   certificate.
-5. Redirect HTTP to HTTPS. Add HSTS only after HTTPS and recovery access work;
-   JoeLog does not currently emit HSTS itself.
+2. On the Site Information page, add both `logs.example.com` and
+   `admin.logs.example.com` as aliases. Configure DNS for both names. Do not
+   redirect the admin alias to the public alias; JoeLog uses the original HTTP
+   `Host` value to isolate the administration handler.
+3. Enable Automatic TLS for the site if it is not already enabled, and wait for
+   both aliases to show managed TLS before continuing.
+4. In the **Daemons** box, add a daemon with an alphanumeric tag such as
+   `joeffl`, command line `/home/protected/joeffl/run-joeffl.sh`, and **Run
+   Daemon As** set to `web`. The run script supplies its own working directory.
+5. In the **Proxies** box, add an HTTP proxy with base path `/`, document root
+   `/`, and target port equal to the port in `HTTP_ADDRESS`. The port must be
+   between 1024 and 65535. This one proxy serves both aliases and must preserve
+   their distinct `Host` values.
+6. Redirect HTTP to HTTPS for both aliases. Add HSTS only after HTTPS and
+   recovery access work; JoeLog does not currently emit HSTS itself.
+
+Assets are embedded, so no application files need to be served from `public`.
+Watch the daemon state and log on the Site Information page; NFSN normally
+attempts to start a newly added daemon within about a minute.
 
 Do not expose the daemon port directly or run JoeLog below a URL prefix.
 
@@ -311,12 +355,19 @@ bucket before listening. After startup, verify:
 
 ```sh
 curl --fail --show-error --silent https://logs.example.com/healthz
+curl --head https://admin.logs.example.com/
+curl --head https://admin.logs.example.com/admin/login
+curl --head https://logs.example.com/admin/login
 ```
 
 The expected body is `ok`. Health must include a bounded MariaDB ping and trivial
-query. Also create two organizations and test cross-tenant isolation, concurrent
-regulated writes, email, MFA, accepted and rejected uploads, private S3 objects,
-backup completion, restart behavior, and audit-chain verification.
+query. The admin root must redirect to `/admin`, the admin hostname must serve
+the operator login, and the public hostname must not serve that login. Sign in
+through the admin hostname with each bootstrapped operator and verify that the
+interface is read-only while `ADMIN_MUTATIONS_ENABLED=false`. Also create two
+organizations and test cross-tenant isolation, concurrent regulated writes,
+email, MFA, accepted and rejected uploads, private S3 objects, backup completion,
+restart behavior, and audit-chain verification.
 
 ## Backups and restore drills
 
@@ -375,6 +426,9 @@ system; deployment does not change that status.
 - [ADR 0001: Isolate Tenant Data in a Shared MariaDB Schema](docs/adr/0001-mariadb-tenant-isolation.md)
 - [NFSN: What kind of hardware and OS will my site run on?](https://faq.nearlyfreespeech.net/full/hardware)
 - [NFSN: What is a run script?](https://faq.nearlyfreespeech.net/full/runscript)
+- [NFSN: Set up a custom server process](https://faq.nearlyfreespeech.net/full/daemonprocesses)
+- [NFSN: Configure multiple site aliases](https://faq.nearlyfreespeech.net/full/servername)
+- [NFSN: Enable automatic TLS](https://faq.nearlyfreespeech.net/full/sslcertificates)
 - [MariaDB InnoDB](https://mariadb.com/docs/server/server-usage/storage-engines/innodb)
 - [MariaDB transaction isolation](https://mariadb.com/docs/server/reference/sql-statements/transactions/set-transaction)
 - [MariaDB foreign keys](https://mariadb.com/docs/server/ha-and-performance/optimization-and-tuning/optimization-and-indexes/foreign-keys)

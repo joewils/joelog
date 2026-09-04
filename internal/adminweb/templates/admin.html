@@ -1,0 +1,197 @@
+{{define "admin-head"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{.Title}} &middot; JoeLog Operations</title>
+  <link rel="stylesheet" href="/admin/static/admin.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="/admin"><span>JL</span> Operations</a>
+  {{if .Principal.Actor.UserID}}
+  <nav aria-label="Administration"><a href="/admin/users">Users</a><a href="/admin/organizations">Organizations</a><a href="/admin/audit">Audit</a></nav>
+  <div class="operator">
+    <span>{{.Principal.DisplayName}}</span>
+    <form method="post" action="/admin/logout"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button class="link-button" type="submit">Sign out</button></form>
+  </div>
+  {{end}}
+</header>
+{{if and .Principal.Actor.UserID (not .MutationsEnabled)}}<div class="read-only" role="status">Read-only mode: administration changes are disabled.</div>{{end}}
+{{end}}
+
+{{define "admin-foot"}}</body></html>{{end}}
+
+{{define "admin-login"}}
+{{template "admin-head" .}}
+<main id="main" class="auth-shell">
+  <section class="auth-panel">
+    <p class="eyebrow">Restricted system</p><h1>Operator sign in</h1><p>Verified email, password, and MFA are required.</p>
+    {{if .Error}}<div class="alert error" role="alert">{{.Error}}</div>{{end}}
+    <form method="post" action="/admin/login" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="return_to" value="{{.ReturnTo}}">
+      <label>Email<input type="email" name="email" required autocomplete="username"></label>
+      <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
+      <label>Authentication or recovery code<input name="mfa_code" required autocomplete="one-time-code" inputmode="numeric"></label>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </section>
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "admin-reauth"}}
+{{template "admin-head" .}}
+<main id="main" class="auth-shell">
+  <section class="auth-panel">
+    <p class="eyebrow">Sensitive action</p><h1>Confirm operator access</h1><p>Enter your password and a fresh MFA code.</p>
+    {{if .Error}}<div class="alert error" role="alert">{{.Error}}</div>{{end}}
+    <form method="post" action="/admin/reauth" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="return_to" value="{{.ReturnTo}}">
+      <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
+      <label>Authentication or recovery code<input name="mfa_code" required autocomplete="one-time-code" inputmode="numeric"></label>
+      <button class="primary" type="submit">Continue</button>
+    </form>
+  </section>
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "admin-dashboard"}}
+{{template "admin-head" .}}
+<main id="main" class="page">
+  <div class="page-title"><div><p class="eyebrow">Platform control plane</p><h1>Operations</h1></div></div>
+  {{if .Notice}}<div class="alert success" role="status">Action completed.</div>{{end}}
+  <section class="metric-grid" aria-label="Platform status">
+    <a href="/admin/users?status=active" class="metric"><strong>{{.Dashboard.ActiveUsers}}</strong><span>Active users</span></a>
+    <a href="/admin/users?status=suspended" class="metric warning"><strong>{{.Dashboard.SuspendedUsers}}</strong><span>Suspended users</span></a>
+    <a href="/admin/organizations?status=active" class="metric"><strong>{{.Dashboard.ActiveOrganizations}}</strong><span>Active organizations</span></a>
+    <a href="/admin/organizations?status=suspended" class="metric warning"><strong>{{.Dashboard.SuspendedOrganizations}}</strong><span>Suspended organizations</span></a>
+    <a href="/admin/organizations?status=failed" class="metric danger"><strong>{{.Dashboard.FailedOrganizations}}</strong><span>Failed provisioning</span></a>
+    <div class="metric"><strong>{{.Dashboard.ActiveSuperusers}}</strong><span>Active super users</span></div>
+  </section>
+  <section class="section"><div class="section-heading"><h2>Recent administration</h2><a href="/admin/audit">View audit</a></div>{{template "event-table" .Dashboard.RecentEvents}}</section>
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "admin-users"}}
+{{template "admin-head" .}}
+<main id="main" class="page">
+  <div class="page-title">
+    <div><p class="eyebrow">Identity</p><h1>Users</h1></div>
+    <form class="search" method="get" action="/admin/users">
+      <label for="user-search">Search users</label>
+      <div>
+        <input id="user-search" name="q" value="{{.Query}}" placeholder="ID, exact email, or name prefix">
+        <select name="status" aria-label="User status"><option value=""{{if eq .FilterStatus ""}} selected{{end}}>Any status</option><option value="active"{{if eq .FilterStatus "active"}} selected{{end}}>Active</option><option value="suspended"{{if eq .FilterStatus "suspended"}} selected{{end}}>Suspended</option></select>
+        <button type="submit">Search</button>
+      </div>
+    </form>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>User</th><th>Status</th><th>Security</th><th>Sessions</th><th>Organizations</th><th>Created</th></tr></thead>
+    <tbody>{{range .Users}}<tr>
+      <td><a class="entity" href="/admin/users/{{.ID}}">{{.DisplayName}}</a><span class="secondary">{{.Email}} &middot; <span class="mono">{{shortID .ID}}</span></span></td>
+      <td><span class="status {{.Status}}">{{.Status}}</span></td><td>{{if .EmailVerified}}Verified{{else}}Unverified{{end}} &middot; {{if .MFAEnabled}}MFA{{else}}No MFA{{end}}</td>
+      <td>{{.ActiveSessions}}</td><td>{{.OrganizationCount}}</td><td class="mono">{{.CreatedAt}}</td>
+    </tr>{{else}}<tr><td colspan="6" class="empty">No users matched.</td></tr>{{end}}</tbody>
+  </table></div>
+  {{if .NextBefore}}<a class="next-page" href="/admin/users?q={{urlquery .Query}}&amp;status={{urlquery .FilterStatus}}&amp;before={{urlquery .NextBefore}}&amp;before_id={{urlquery .NextBeforeID}}">Next page</a>{{end}}
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "admin-user"}}
+{{template "admin-head" .}}
+<main id="main" class="page">
+  <a class="back" href="/admin/users">&larr; Users</a>
+  <div class="page-title"><div><p class="eyebrow">User account</p><h1>{{.User.DisplayName}}</h1><p>{{.User.Email}} &middot; <span class="mono">{{.User.ID}}</span></p></div><span class="status {{.User.Status}}">{{.User.Status}}</span></div>
+  {{if .Notice}}<div class="alert success" role="status">Action completed.</div>{{end}}{{if .Error}}<div class="alert error" role="alert">{{.Error}}</div>{{end}}
+  <section class="detail-grid">
+    <div><h2>Identity and access</h2><dl>
+      <dt>Email verified</dt><dd>{{if .User.EmailVerified}}Yes{{else}}No{{end}}</dd><dt>MFA enabled</dt><dd>{{if .User.MFAEnabled}}Yes{{else}}No{{end}}</dd>
+      <dt>Active sessions</dt><dd>{{.User.ActiveSessions}}</dd><dt>Created</dt><dd class="mono">{{.User.CreatedAt}}</dd><dt>Updated</dt><dd class="mono">{{.User.UpdatedAt}}</dd>
+      {{if .User.SuspensionReason.Valid}}<dt>Suspension reason</dt><dd>{{.User.SuspensionReason.String}}</dd>{{end}}
+    </dl></div>
+    <div><h2>Memberships</h2><ul class="entity-list">{{range .User.Memberships}}<li><a href="/admin/organizations/{{.OrganizationID}}">{{.OrganizationName}}</a><span>{{.Role}} &middot; {{.OrganizationStatus}}</span></li>{{else}}<li>No organizations</li>{{end}}</ul></div>
+  </section>
+  {{if .MutationsEnabled}}<section class="section"><h2>Controlled actions</h2><div class="action-grid">
+    {{if eq .User.Status "active"}}<form method="post" action="/admin/users/{{.User.ID}}/suspend" class="action danger-zone"><h3>Suspend sign-in</h3><p>Revokes customer and operator sessions.</p>{{template "action-fields-user" .}}<button class="danger-button" type="submit">Suspend user</button></form>
+    {{else}}<form method="post" action="/admin/users/{{.User.ID}}/reactivate" class="action"><h3>Reactivate sign-in</h3>{{template "action-fields-user" .}}<button type="submit">Reactivate user</button></form>{{end}}
+    <form method="post" action="/admin/users/{{.User.ID}}/sessions/revoke" class="action"><h3>Revoke sessions</h3>{{template "action-fields-user" .}}<button type="submit">Revoke sessions</button></form>
+    <form method="post" action="/admin/users/{{.User.ID}}/recovery" class="action"><h3>Send recovery</h3><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="version" value="{{.User.Version}}"><label>Delivery<select name="kind"><option value="password_reset">Password reset</option><option value="email_verification">Email verification</option></select></label><label>Reason<textarea name="reason" required maxlength="500"></textarea></label><label class="confirm"><input type="checkbox" name="confirm" value="yes" required> I confirm this recovery request.</label><button type="submit">Send recovery email</button></form>
+  </div></section>{{end}}
+  <section class="section"><h2>Recent administration</h2>{{template "event-table" .User.RecentEvents}}</section>
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "action-fields-user"}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="version" value="{{.User.Version}}"><label>Reason<textarea name="reason" required maxlength="500"></textarea></label><label class="confirm"><input type="checkbox" name="confirm" value="yes" required> I understand the access impact.</label>{{end}}
+
+{{define "admin-organizations"}}
+{{template "admin-head" .}}
+<main id="main" class="page">
+  <div class="page-title">
+    <div><p class="eyebrow">Tenancy</p><h1>Organizations</h1></div>
+    <form class="search" method="get" action="/admin/organizations"><label for="organization-search">Search organizations</label><div>
+      <input id="organization-search" name="q" value="{{.Query}}" placeholder="ID, slug, owner email, or name prefix">
+      <select name="status" aria-label="Organization status"><option value=""{{if eq .FilterStatus ""}} selected{{end}}>Any status</option><option value="active"{{if eq .FilterStatus "active"}} selected{{end}}>Active</option><option value="suspended"{{if eq .FilterStatus "suspended"}} selected{{end}}>Suspended</option><option value="failed"{{if eq .FilterStatus "failed"}} selected{{end}}>Failed</option><option value="provisioning"{{if eq .FilterStatus "provisioning"}} selected{{end}}>Provisioning</option></select>
+      <button type="submit">Search</button>
+    </div></form>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Organization</th><th>Status</th><th>Plan</th><th>Owner</th><th>Members</th><th>Usage</th></tr></thead>
+    <tbody>{{range .Organizations}}<tr>
+      <td><a class="entity" href="/admin/organizations/{{.ID}}">{{.DisplayName}}</a><span class="secondary">{{.Slug}} &middot; <span class="mono">{{shortID .ID}}</span></span></td>
+      <td><span class="status {{.Status}}">{{.Status}}</span></td><td>{{if .Plan}}{{.Plan}}{{else}}Not provisioned{{end}}</td><td>{{.OwnerEmail}}</td><td>{{.MemberCount}}</td><td>{{.LifetimeFirearmCount}} records &middot; {{humanBytes .DocumentBytes}}</td>
+    </tr>{{else}}<tr><td colspan="6" class="empty">No organizations matched.</td></tr>{{end}}</tbody>
+  </table></div>
+  {{if .NextBefore}}<a class="next-page" href="/admin/organizations?q={{urlquery .Query}}&amp;status={{urlquery .FilterStatus}}&amp;before={{urlquery .NextBefore}}&amp;before_id={{urlquery .NextBeforeID}}">Next page</a>{{end}}
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "admin-organization"}}
+{{template "admin-head" .}}
+<main id="main" class="page">
+  <a class="back" href="/admin/organizations">&larr; Organizations</a>
+  <div class="page-title"><div><p class="eyebrow">Organization</p><h1>{{.Organization.DisplayName}}</h1><p>{{.Organization.Slug}} &middot; <span class="mono">{{.Organization.ID}}</span></p></div><span class="status {{.Organization.Status}}">{{.Organization.Status}}</span></div>
+  {{if .Notice}}<div class="alert success" role="status">Action completed.</div>{{end}}{{if .Error}}<div class="alert error" role="alert">{{.Error}}</div>{{end}}
+  <section class="detail-grid">
+    <div><h2>Tenant metadata</h2><dl><dt>Owner</dt><dd>{{.Organization.OwnerEmail}}</dd><dt>Plan</dt><dd>{{if .Organization.Plan}}{{.Organization.Plan}} &middot; {{.Organization.PlanStatus}}{{else}}Not provisioned{{end}}</dd><dt>Time zone</dt><dd>{{.Organization.TimeZone}}</dd><dt>Records</dt><dd>{{.Organization.LifetimeFirearmCount}}</dd><dt>Documents</dt><dd>{{humanBytes .Organization.DocumentBytes}} committed &middot; {{humanBytes .Organization.ReservedDocumentBytes}} reserved</dd><dt>Created</dt><dd class="mono">{{.Organization.CreatedAt}}</dd>{{if .Organization.SuspensionReason.Valid}}<dt>Suspension reason</dt><dd>{{.Organization.SuspensionReason.String}}</dd>{{end}}</dl></div>
+    <div><h2>Members</h2><ul class="entity-list">{{range .Organization.Members}}<li><a href="/admin/users/{{.UserID}}">{{.DisplayName}}</a><span>{{.Role}} &middot; {{.UserStatus}}</span></li>{{else}}<li>No members</li>{{end}}</ul></div>
+  </section>
+  {{if .MutationsEnabled}}<section class="section"><h2>Controlled actions</h2><div class="action-grid">
+    {{if eq .Organization.Status "active"}}<form method="post" action="/admin/organizations/{{.Organization.ID}}/suspend" class="action danger-zone"><h3>Suspend organization</h3>{{template "action-fields-organization" .}}<label class="confirm"><input type="checkbox" name="revoke_sessions" value="yes"> Revoke every member session.</label><button class="danger-button" type="submit">Suspend organization</button></form>
+    {{else if eq .Organization.Status "suspended"}}<form method="post" action="/admin/organizations/{{.Organization.ID}}/reactivate" class="action"><h3>Reactivate organization</h3>{{template "action-fields-organization" .}}<button type="submit">Reactivate organization</button></form>
+    {{else if eq .Organization.Status "failed"}}<form method="post" action="/admin/organizations/{{.Organization.ID}}/provision" class="action"><h3>Retry provisioning</h3>{{template "action-fields-organization" .}}<button type="submit">Retry provisioning</button></form>{{end}}
+    {{if or (eq .Organization.Status "active") (eq .Organization.Status "suspended")}}<form method="post" action="/admin/organizations/{{.Organization.ID}}/reconcile-usage" class="action"><h3>Reconcile usage</h3><p>Recounts records and document bytes.</p>{{template "action-fields-organization" .}}<button type="submit">Reconcile counters</button></form>{{end}}
+  </div></section>{{end}}
+  <section class="section"><h2>Recent administration</h2>{{template "event-table" .Organization.RecentEvents}}</section>
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "action-fields-organization"}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="version" value="{{.Organization.Version}}"><label>Reason<textarea name="reason" required maxlength="500"></textarea></label><label class="confirm"><input type="checkbox" name="confirm" value="yes" required> I understand the organization impact.</label>{{end}}
+
+{{define "admin-audit"}}
+{{template "admin-head" .}}
+<main id="main" class="page">
+  <div class="page-title">
+    <div><p class="eyebrow">Tamper-evident history</p><h1>Platform audit</h1></div>
+    <form class="search" method="get" action="/admin/audit"><label for="audit-search">Exact metadata search</label><div><input id="audit-search" name="q" value="{{.Query}}" placeholder="Action, subject ID, organization ID, or request ID"><button type="submit">Search</button></div></form>
+  </div>
+  {{template "event-table" .Events}}
+</main>
+{{template "admin-foot" .}}
+{{end}}
+
+{{define "event-table"}}
+<div class="table-wrap"><table>
+  <thead><tr><th>Time</th><th>Action</th><th>Actor</th><th>Subject</th><th>Reason</th><th>Request</th></tr></thead>
+  <tbody>{{range .}}<tr><td class="mono">{{.OccurredAt}}</td><td>{{.Action}}</td><td>{{if .ActorName.Valid}}{{.ActorName.String}}{{else}}System bootstrap{{end}}</td><td>{{.SubjectType}} {{if .SubjectID.Valid}}<span class="mono">{{shortID .SubjectID.String}}</span>{{end}}</td><td>{{if .Reason.Valid}}{{.Reason.String}}{{else}}&mdash;{{end}}</td><td class="mono">{{if .RequestID.Valid}}{{shortID .RequestID.String}}{{else}}&mdash;{{end}}</td></tr>{{else}}<tr><td colspan="6" class="empty">No administration events.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

@@ -126,7 +126,7 @@ func (service *AuthService) IssuePasswordReset(ctx context.Context, email string
 		return OneTimeToken{}, nil
 	}
 	var userID string
-	err = service.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, normalizedEmail).Scan(&userID)
+	err = service.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ? AND status = 'active'`, normalizedEmail).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OneTimeToken{}, nil
 	}
@@ -195,6 +195,9 @@ func (service *AuthService) ResetPassword(ctx context.Context, token, password s
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now, userID); err != nil {
 		return fmt.Errorf("revoke password reset sessions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_admin_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now, userID); err != nil {
+		return fmt.Errorf("revoke password reset admin sessions: %w", err)
 	}
 	return tx.Commit()
 }

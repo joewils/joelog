@@ -187,7 +187,7 @@ func (service *AuthService) Authenticate(ctx context.Context, email, password st
 		SELECT u.id, u.email, u.display_name, u.email_verified_at, u.created_at, u.updated_at, c.password_hash
 		FROM users u
 		JOIN password_credentials c ON c.user_id = u.id
-		WHERE u.email = ?
+		WHERE u.email = ? AND u.status = 'active'
 	`, normalizedEmail).Scan(
 		&user.ID,
 		&user.Email,
@@ -231,11 +231,15 @@ func (service *AuthService) StartSession(ctx context.Context, userID, audienceHo
 	}
 	now := service.now().UTC()
 	expiresAt := now.Add(service.sessionTTL)
-	if _, err := service.db.ExecContext(ctx, `
+	result, err := service.db.ExecContext(ctx, `
 		INSERT INTO sessions (id, user_id, token_digest, audience_host, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, sessionID.String(), userID, digest[:], audienceHost, expiresAt.Unix(), now.Unix()); err != nil {
+		SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND status = 'active'
+	`, sessionID.String(), digest[:], audienceHost, expiresAt.Unix(), now.Unix(), userID)
+	if err != nil {
 		return SessionToken{}, fmt.Errorf("create session: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		return SessionToken{}, ErrInvalidSession
 	}
 
 	return SessionToken{
@@ -264,6 +268,7 @@ func (service *AuthService) AuthenticateSession(ctx context.Context, token, audi
 		  AND s.audience_host = ?
 		  AND s.revoked_at IS NULL
 		  AND s.expires_at > ?
+		  AND u.status = 'active'
 	`, digest, audienceHost, service.now().UTC().Unix()).Scan(
 		&user.ID,
 		&user.Email,

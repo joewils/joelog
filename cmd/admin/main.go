@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/joewils/joeffl/internal/administration"
 	"github.com/joewils/joeffl/internal/auditlog"
 	"github.com/joewils/joeffl/internal/config"
 	"github.com/joewils/joeffl/internal/development"
+	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/platform/database"
 )
 
@@ -76,9 +79,97 @@ func run(ctx context.Context, arguments []string) error {
 			return err
 		}
 		return writeJSON(map[string]any{"organization_id": arguments[1], "verified_events": count})
+	case "grant-superuser", "revoke-superuser":
+		if len(arguments) < 4 || arguments[2] != "--confirm" {
+			return usageError()
+		}
+		manager, service, err := openAdministration(ctx)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		reason := strings.Join(arguments[3:], " ")
+		userID, err := resolveAdministrationUserID(ctx, manager, arguments[1])
+		if err != nil {
+			return err
+		}
+		if arguments[0] == "grant-superuser" {
+			grant, err := service.GrantSuperuser(ctx, userID, "", reason, "cli")
+			if err != nil {
+				return err
+			}
+			return writeJSON(map[string]any{
+				"status": "granted", "user_id": grant.UserID, "role": grant.Role, "granted_at": grant.GrantedAt,
+			})
+		}
+		if err := service.RevokeSuperuser(ctx, userID, "", reason, "cli"); err != nil {
+			return err
+		}
+		return writeJSON(map[string]any{"status": "revoked", "user_id": userID})
+	case "list-superusers":
+		if len(arguments) != 1 {
+			return usageError()
+		}
+		manager, service, err := openAdministration(ctx)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		grants, err := service.ListGrants(ctx)
+		if err != nil {
+			return err
+		}
+		return writeJSON(grants)
+	case "verify-platform-audit":
+		if len(arguments) != 1 {
+			return usageError()
+		}
+		manager, service, err := openAdministration(ctx)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		count, err := service.VerifyAudit(ctx)
+		if err != nil {
+			return err
+		}
+		return writeJSON(map[string]any{"verified_events": count})
 	default:
 		return usageError()
 	}
+}
+
+func resolveAdministrationUserID(ctx context.Context, manager *database.MariaDBManager, value string) (string, error) {
+	if !strings.Contains(value, "@") {
+		return value, nil
+	}
+	user, err := identity.NewRepository(manager.Control()).UserByEmail(ctx, value)
+	if err != nil {
+		return "", err
+	}
+	return user.ID, nil
+}
+
+func openAdministration(ctx context.Context) (*database.MariaDBManager, *administration.Service, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, nil, err
+	}
+	manager, err := openManagerWithConfig(ctx, cfg, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	auth, err := identity.NewAuthService(manager.Control(), cfg.MFAEncryptionKey)
+	if err != nil {
+		manager.Close()
+		return nil, nil, err
+	}
+	service, err := administration.NewService(manager.Control(), auth, manager)
+	if err != nil {
+		manager.Close()
+		return nil, nil, err
+	}
+	return manager, service, nil
 }
 
 func openManager(ctx context.Context, migrate bool) (*database.MariaDBManager, error) {
@@ -111,5 +202,5 @@ func writeJSON(value any) error {
 }
 
 func usageError() error {
-	return errors.New("usage: joeffl-admin migrate | seed-development | verify-audit <organization-id>")
+	return errors.New("usage: joeffl-admin migrate | seed-development | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason>")
 }
