@@ -4,7 +4,10 @@ import (
 	"context"
 	"testing"
 
+	"github.com/joewils/joeffl/internal/administration"
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
+	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
@@ -30,13 +33,22 @@ func TestSeedCreatesDevelopmentDatasetIdempotently(t *testing.T) {
 	for _, expected := range []struct {
 		email string
 		role  string
-	}{{"joe@joecode.com", "admin"}, {"amy@joecode.com", "collaborator"}} {
+	}{{"joe@joecode.com", "owner"}, {"amy@joecode.com", "collaborator"}} {
 		user, err := auth.Authenticate(ctx, expected.email, developmentPassword)
 		if err != nil {
 			t.Fatalf("authenticate %s: %v", expected.email, err)
 		}
 		if !user.EmailVerifiedAt.Valid {
 			t.Fatalf("development user %s is not verified", expected.email)
+		}
+		if expected.email == "joe@joecode.com" {
+			userOrganizations, err := organizations.NewService(manager.Control(), manager).ListForUser(ctx, user.ID)
+			if err != nil {
+				t.Fatalf("list seeded administrator organizations: %v", err)
+			}
+			if len(userOrganizations) != 1 || userOrganizations[0].ID != first.OrganizationID || userOrganizations[0].Plan != entitlements.PlanCollectorPlus {
+				t.Fatalf("seeded administrator organizations=%#v, want Collector Plus organization %s", userOrganizations, first.OrganizationID)
+			}
 		}
 		var role string
 		if err := manager.Control().QueryRowContext(ctx, `
@@ -63,6 +75,17 @@ func TestSeedCreatesDevelopmentDatasetIdempotently(t *testing.T) {
 	}
 	if rifles != 7 || pistols != 6 {
 		t.Fatalf("seeded rifles=%d pistols=%d, want 7 and 6", rifles, pistols)
+	}
+	administrationService, err := administration.NewService(manager.Control(), auth, manager)
+	if err != nil {
+		t.Fatalf("create administration service: %v", err)
+	}
+	grants, err := administrationService.ListGrants(ctx)
+	if err != nil {
+		t.Fatalf("list seeded superuser grants: %v", err)
+	}
+	if len(grants) != 1 || grants[0].Email != "joe@joecode.com" || grants[0].RevokedAt.Valid {
+		t.Fatalf("seeded superuser grants=%#v, want active joe@joecode.com grant", grants)
 	}
 
 	second, err := Seed(ctx, "test", manager)

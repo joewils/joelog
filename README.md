@@ -25,7 +25,8 @@ make dev
 Open <http://localhost:8080>. `make dev` starts a disposable MariaDB 11.8
 container, applies the embedded schema, seeds `Test Organization`, and stops the
 container when the server exits. The seed contains
-seven rifles and six pistols and is safe to rerun with
+seven rifles and six pistols, assigns the organization the Collector Plus plan,
+grants `joe@joecode.com` development superuser access, and is safe to rerun with
 `bin/joeffl-admin seed-development`. To use an existing MariaDB instance,
 configure and export the `MARIADB_*` variables from [.env.example](.env.example),
 then run `go run ./cmd/server`. Regulated tenant records use immutable
@@ -34,32 +35,23 @@ and organization-scoped chained audit events written in the same transaction.
 
 ### Launch the admin interface
 
-The administration interface requires a verified account with MFA and a
-CLI-granted platform role. To start a disposable development database, grant the
-seeded administrator, enable admin mutations, and launch the server in one
-process, run:
+The administration interface requires a verified account with MFA and an active
+platform role. In development, `make dev` grants the seeded administrator that
+role. Sign in at <http://localhost:8080/login>, open **Account security**, and
+enroll an authenticator. Then open <http://localhost:8080/admin> and sign in
+again with the password and current authentication code. The public and admin
+interfaces intentionally use separate sessions.
+
+Administration changes are disabled by default. To enable them for a disposable
+development database, run:
 
 ```sh
-ADMIN_MUTATIONS_ENABLED=true \
-	sh scripts/mariadb-spike.sh -- sh -c '
-		set -e
-		go run ./cmd/admin seed-development
-		go run ./cmd/admin grant-superuser joe@joecode.com \
-			--confirm "Local development operator"
-		exec go run ./cmd/server
-	'
+ADMIN_MUTATIONS_ENABLED=true make dev
 ```
 
-Sign in at <http://localhost:8080/login>, open **Account security**, and enroll an authenticator. Then open
-<http://localhost:8080/admin> and sign in again with the password and current
-authentication code. The public and admin interfaces intentionally use separate
-sessions. Use `localhost`, not `127.0.0.1`, because development host routing is
-derived from `PUBLIC_BASE_URL`.
-
-Omit `ADMIN_MUTATIONS_ENABLED=true` for a read-only admin interface. The helper
-removes its database when the server exits, including the MFA enrollment and
-platform grant. With an existing MariaDB instance, run the two admin commands
-against that instance before `go run ./cmd/server`; in development,
+Use `localhost`, not `127.0.0.1`, because development host routing is derived
+from `PUBLIC_BASE_URL`. The helper removes its database when the server exits,
+including the MFA enrollment and platform grant. In development,
 `ADMIN_BASE_URL` defaults to `PUBLIC_BASE_URL`.
 
 Development displays email-verification and password-reset links in the browser

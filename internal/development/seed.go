@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/joewils/joeffl/internal/administration"
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
@@ -75,6 +77,9 @@ func Seed(ctx context.Context, environment string, manager *database.MariaDBMana
 	if err != nil {
 		return SeedResult{}, err
 	}
+	if err := ensureSuperuser(ctx, manager, auth, admin.ID); err != nil {
+		return SeedResult{}, err
+	}
 	organizationID, err := ensureOrganization(ctx, manager, admin.ID, collaborator.ID)
 	if err != nil {
 		return SeedResult{}, err
@@ -116,6 +121,26 @@ func ensureUser(ctx context.Context, db *sql.DB, auth *identity.AuthService, ema
 	return user, nil
 }
 
+func ensureSuperuser(ctx context.Context, manager *database.MariaDBManager, auth *identity.AuthService, userID string) error {
+	service, err := administration.NewService(manager.Control(), auth, manager)
+	if err != nil {
+		return fmt.Errorf("create development administration service: %w", err)
+	}
+	grants, err := service.ListGrants(ctx)
+	if err != nil {
+		return fmt.Errorf("list development superuser grants: %w", err)
+	}
+	for _, grant := range grants {
+		if grant.UserID == userID && !grant.RevokedAt.Valid {
+			return nil
+		}
+	}
+	if _, err := service.GrantSuperuser(ctx, userID, "", "Development seed operator", "development-seed"); err != nil {
+		return fmt.Errorf("grant development superuser: %w", err)
+	}
+	return nil
+}
+
 func ensureOrganization(ctx context.Context, manager *database.MariaDBManager, adminID, collaboratorID string) (string, error) {
 	var organizationID, status string
 	err := manager.Control().QueryRowContext(ctx, `SELECT id, status FROM organizations WHERE slug = ?`, organizationSlug).Scan(&organizationID, &status)
@@ -155,7 +180,14 @@ func ensureOrganization(ctx context.Context, manager *database.MariaDBManager, a
 	`, timestamp, organizationID); err != nil {
 		return "", fmt.Errorf("activate development organization: %w", err)
 	}
-	for _, membership := range []struct{ userID, role string }{{adminID, "admin"}, {collaboratorID, "collaborator"}} {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE organization_subscriptions
+		SET plan = ?, status = 'active', current_period_end = NULL, updated_at = ?
+		WHERE organization_id = ?
+	`, entitlements.PlanCollectorPlus, timestamp, organizationID); err != nil {
+		return "", fmt.Errorf("assign development organization plan: %w", err)
+	}
+	for _, membership := range []struct{ userID, role string }{{adminID, "owner"}, {collaboratorID, "collaborator"}} {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO memberships (organization_id, user_id, role, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?)
@@ -175,7 +207,7 @@ func ensureInventory(ctx context.Context, manager *database.MariaDBManager, orga
 	if err != nil {
 		return 0, 0, fmt.Errorf("open development organization: %w", err)
 	}
-	service, err := inventory.NewService(store, adminID, organizations.RoleAdmin)
+	service, err := inventory.NewService(store, adminID, organizations.RoleOwner)
 	if err != nil {
 		return 0, 0, fmt.Errorf("create development inventory service: %w", err)
 	}
