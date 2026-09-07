@@ -11,7 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="min-h-screen bg-claude-bg font-sans text-claude-text antialiased">
+<body class="flex min-h-screen flex-col bg-claude-bg font-sans text-claude-text antialiased">
   <header class="border-b border-claude-border bg-claude-bg">
     <div class="mx-auto flex h-18 max-w-7xl items-center justify-between px-5 sm:px-8">
       <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
@@ -22,7 +22,7 @@
     </div>
   </header>
 
-  <main>
+  <main class="flex-1">
     <section class="relative isolate min-h-[70svh] overflow-hidden border-b border-[#3d3a33] bg-claude-dark-bg text-claude-dark-text">
       <div class="absolute inset-y-0 right-0 hidden w-[48%] border-l border-white/10 lg:block" aria-hidden="true">
         <div class="flex h-16 items-center justify-between border-b border-white/10 px-8 text-xs uppercase text-claude-dark-muted">
@@ -68,7 +68,7 @@
         <div class="grid gap-px border-y border-claude-border bg-claude-border sm:grid-cols-3">
           <div class="bg-claude-sidebar py-6 sm:px-6"><p class="font-serif text-xl">Record</p><p class="mt-3 text-sm leading-6 text-claude-muted">Track manufacturer, model, serial number, caliber, acquisition details, provenance, and documents.</p></div>
           <div class="bg-claude-sidebar py-6 sm:px-6"><p class="font-serif text-xl">Share</p><p class="mt-3 text-sm leading-6 text-claude-muted">Invite family, trusted friends, or an inspector and give each person only the access they need.</p></div>
-          <div class="bg-claude-sidebar py-6 sm:px-6"><p class="font-serif text-xl">Preserve</p><p class="mt-3 text-sm leading-6 text-claude-muted">Maintain durable firearm history, supporting files, audit trails, and restorable backups.</p></div>
+          <div class="bg-claude-sidebar py-6 sm:px-6"><p class="font-serif text-xl">Preserve</p><p class="mt-3 text-sm leading-6 text-claude-muted">Maintain durable firearm history, supporting files, audit trails, and exportable records.</p></div>
         </div>
       </div>
     </section>
@@ -84,7 +84,7 @@
           <article class="border-b border-claude-border py-7 md:pr-7 lg:border-r">
             <p class="font-mono text-xs text-claude-accent-hover">01</p>
             <h3 class="mt-4 font-serif text-2xl">Data encryption</h3>
-            <p class="mt-3 text-sm leading-6 text-claude-muted">Sensitive identity and regulated form values use dedicated encryption controls. Production files and backups require encrypted private storage.</p>
+            <p class="mt-3 text-sm leading-6 text-claude-muted">Sensitive identity and regulated form values use dedicated encryption controls. Documents are stored privately with integrity verification; broader backup and restore work remains a production gate.</p>
           </article>
           <article class="border-b border-claude-border py-7 md:border-l md:pl-7 lg:border-l-0 lg:border-r lg:px-7">
             <p class="font-mono text-xs text-claude-accent-hover">02</p>
@@ -252,6 +252,7 @@
   <footer class="bg-claude-bg py-8">
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 text-sm text-claude-muted sm:px-8">
       <p><span class="font-serif text-lg text-claude-text">JoeLog</span> &middot; Document responsibly.</p>
+      {{template "legal-links" .}}
       <a class="font-semibold hover:text-claude-text" href="/login">Open your collection</a>
     </div>
   </footer>

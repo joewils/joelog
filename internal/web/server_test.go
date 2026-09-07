@@ -3,7 +3,9 @@ package web
 import (
 	"context"
 	"errors"
+	"html"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +40,111 @@ func TestWelcomePage(t *testing.T) {
 		if !strings.Contains(response.Body.String(), content) {
 			t.Fatalf("expected welcome page to contain %q", content)
 		}
+	}
+	for _, href := range []string{`href="/privacy"`, `href="/terms"`, `href="/security"`, `href="/technology"`} {
+		if count := strings.Count(response.Body.String(), href); count != 1 {
+			t.Errorf("expected welcome page to contain %s once, got %d", href, count)
+		}
+	}
+}
+
+func TestTemplateFooterContract(t *testing.T) {
+	files, err := fs.Glob(content, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if name == "templates/legal_footer.html" {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			source, err := content.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			documents := strings.Count(strings.ToLower(string(source)), "<!doctype html>")
+			footerCalls := strings.Count(string(source), `{{template "legal-footer" .}}`) + strings.Count(string(source), `{{template "legal-links" .}}`)
+			if footerCalls != documents {
+				t.Errorf("expected %d shared footer invocation(s), got %d", documents, footerCalls)
+			}
+		})
+	}
+}
+
+func TestPublicPolicyPages(t *testing.T) {
+	pages := []struct {
+		path     string
+		title    string
+		date     string
+		revision string
+	}{
+		{path: "/privacy", title: "Privacy Policy", date: "Last updated: September 5, 2026", revision: "Revision: 2026-09-05"},
+		{path: "/terms", title: "Terms & Conditions", date: "Last updated: September 5, 2026", revision: "Revision: 2026-09-05"},
+		{path: "/security", title: "Security & Responsible Disclosure", date: "Last reviewed: September 5, 2026"},
+		{path: "/technology", title: "Technology Overview", date: "Last reviewed: September 5, 2026"},
+	}
+	footerLinks := []string{`href="/privacy"`, `href="/terms"`, `href="/security"`, `href="/technology"`}
+	securityHeaders := map[string]string{
+		"Content-Security-Policy": "default-src 'self'",
+		"Referrer-Policy":         "strict-origin-when-cross-origin",
+		"X-Content-Type-Options":  "nosniff",
+		"X-Frame-Options":         "DENY",
+	}
+
+	for _, page := range pages {
+		t.Run(page.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, page.path, nil)
+			response := httptest.NewRecorder()
+
+			testServer(nil).ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("expected status %d, got %d", http.StatusOK, response.Code)
+			}
+			if contentType := response.Header().Get("Content-Type"); contentType != "text/html; charset=utf-8" {
+				t.Errorf("expected UTF-8 HTML content type, got %q", contentType)
+			}
+			body := response.Body.String()
+			escapedTitle := html.EscapeString(page.title)
+			for _, content := range []string{"<title>" + escapedTitle + "</title>", "<h1"} {
+				if !strings.Contains(body, content) {
+					t.Errorf("expected page to contain %q", content)
+				}
+			}
+			if !strings.Contains(body, ">"+escapedTitle+"</h1>") {
+				t.Errorf("expected H1 %q", page.title)
+			}
+			if !strings.Contains(body, page.date) {
+				t.Errorf("expected page to contain %q", page.date)
+			}
+			if page.revision != "" && !strings.Contains(body, page.revision) {
+				t.Errorf("expected page to contain %q", page.revision)
+			}
+			for _, link := range footerLinks {
+				if count := strings.Count(body, link); count != 1 {
+					t.Errorf("expected footer link %s once, got %d", link, count)
+				}
+			}
+			if !strings.Contains(body, `mailto:aubergine@joelog.com`) {
+				t.Error("expected page to contain the JoeLog contact address")
+			}
+			for header, expected := range securityHeaders {
+				if actual := response.Header().Get(header); !strings.Contains(actual, expected) {
+					t.Errorf("expected %s to contain %q, got %q", header, expected, actual)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownPublicPath(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/not-a-public-page", nil)
+	response := httptest.NewRecorder()
+
+	testServer(nil).ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d, got %d", http.StatusNotFound, response.Code)
 	}
 }
 

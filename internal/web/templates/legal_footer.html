@@ -1,0 +1,18 @@
+{{define "legal-footer"}}
+<footer class="border-t border-claude-border bg-claude-sidebar py-8">
+  <div class="mx-auto flex max-w-4xl flex-col gap-5 px-5 text-sm text-claude-muted sm:px-8">
+    <p><a class="font-serif text-lg font-semibold text-claude-text hover:text-claude-accent-hover" href="/">JoeLog</a> &middot; Document responsibly.</p>
+    {{template "legal-links" .}}
+  </div>
+</footer>
+{{end}}
+
+{{define "legal-links"}}
+<nav class="flex flex-wrap gap-x-5 gap-y-3" aria-label="Legal and service information">
+  <a class="font-semibold underline hover:text-claude-text" href="/privacy">Privacy</a>
+  <a class="font-semibold underline hover:text-claude-text" href="/terms">Terms &amp; Conditions</a>
+  <a class="font-semibold underline hover:text-claude-text" href="/security">Security</a>
+  <a class="font-semibold underline hover:text-claude-text" href="/technology">Technology</a>
+    <a class="font-semibold underline hover:text-claude-text" href="mailto:aubergine@joelog.com">Contact</a>
+</nav>
+{{end}}

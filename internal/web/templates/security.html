@@ -1,0 +1,59 @@
+{{define "security"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="JoeLog security controls, current limitations, and responsible disclosure boundaries.">
+  <title>Security &amp; Responsible Disclosure</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&amp;family=Inter:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="flex min-h-screen flex-col bg-claude-bg font-sans text-claude-text antialiased">
+  <header class="border-b border-claude-border bg-claude-bg">
+    <div class="mx-auto flex h-18 max-w-4xl items-center justify-between px-5 sm:px-8">
+      <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
+      <a class="text-sm font-semibold text-claude-muted underline hover:text-claude-text" href="/">Home</a>
+    </div>
+  </header>
+  <main class="mx-auto w-full max-w-4xl flex-1 px-5 py-12 sm:px-8 sm:py-16">
+    <p class="text-xs font-semibold uppercase text-claude-accent-hover">Security</p>
+    <h1 class="mt-3 font-serif text-4xl font-medium leading-tight sm:text-5xl">Security &amp; Responsible Disclosure</h1>
+    <p class="mt-4 font-mono text-sm text-claude-muted">Last reviewed: September 5, 2026</p>
+    <p class="mt-8 max-w-3xl text-lg leading-7">Firearm locations, identity records, documents, and Form 4473 responses can create serious risk if exposed. JoeLog uses layered application controls, but this page is a factual summary rather than a certification or guarantee.</p>
+
+    <div class="mt-12 max-w-3xl space-y-10">
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Implemented controls</h2>
+        <ul class="mt-4 space-y-3 leading-7 text-claude-muted">
+          <li class="border-l-2 border-claude-border pl-4">Passwords are hashed with Argon2id, and authentication uses opaque server-side sessions that can be revoked.</li>
+          <li class="border-l-2 border-claude-border pl-4">Email verification, CSRF protection, and optional TOTP multi-factor authentication protect account workflows.</li>
+          <li class="border-l-2 border-claude-border pl-4">Organization membership and roles scope tenant access, with organization identifiers carried through tenant database relationships.</li>
+          <li class="border-l-2 border-claude-border pl-4">Sensitive Form 4473 response payloads use application-level encryption.</li>
+          <li class="border-l-2 border-claude-border pl-4">Documents use private S3-compatible object storage, server-side encryption requests, and integrity verification.</li>
+          <li class="border-l-2 border-claude-border pl-4">Browser responses apply a content security policy, referrer policy, MIME-sniffing prevention, and frame denial.</li>
+        </ul>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Limits of this statement</h2>
+        <p class="mt-4 leading-7 text-claude-muted">The controls above do not establish universal encryption for all data. JoeLog does not claim a completed penetration test, independent security audit, certification, malware scanning, tested disaster recovery, guaranteed backups, uptime commitment, or vulnerability-remediation deadline.</p>
+        <p class="mt-4 leading-7 text-claude-muted">JoeLog is not currently an ATF-compliant electronic recordkeeping system and must not be used as one.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Reporting a vulnerability</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Report suspected vulnerabilities to <a class="font-semibold text-claude-text underline" href="mailto:aubergine@joelog.com?subject=Security%20report">aubergine@joelog.com</a> with "Security report" in the subject. Describe the affected feature, potential impact, and non-sensitive reproduction steps. Formal scope, safe-harbor language, acknowledgement targets, response commitments, disclosure timelines, reporter credit, and bounty terms are not yet published. Their absence is not permission to test the service.</p>
+        <p class="mt-4 font-semibold leading-7">Do not email credentials, identity documents, firearm locations, Form 4473 data, live exploit payloads, or other sensitive evidence. Ask for approved transfer instructions first.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Testing boundaries</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Unauthorized testing is prohibited. Do not access or attempt to access another user's account or data; alter records; download documents; perform social engineering; run broad automated scans; introduce malware; evade access controls; or degrade availability. Do not test against third-party providers.</p>
+        <p class="mt-4 leading-7 text-claude-muted">If sensitive information is encountered accidentally, stop immediately. Do not retain, copy, share, or further inspect it. Email only the non-sensitive details needed to identify what happened, then wait for approved transfer instructions.</p>
+      </section>
+    </div>
+  </main>
+  {{template "legal-footer" .}}
+</body>
+</html>
+{{end}}

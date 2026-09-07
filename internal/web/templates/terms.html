@@ -1,0 +1,60 @@
+{{define "terms"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Conditions for responsible use of JoeLog and its firearm recordkeeping tools.">
+  <title>Terms &amp; Conditions</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&amp;family=Inter:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="flex min-h-screen flex-col bg-claude-bg font-sans text-claude-text antialiased">
+  <header class="border-b border-claude-border bg-claude-bg">
+    <div class="mx-auto flex h-18 max-w-4xl items-center justify-between px-5 sm:px-8">
+      <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
+      <a class="text-sm font-semibold text-claude-muted underline hover:text-claude-text" href="/">Home</a>
+    </div>
+  </header>
+  <main class="mx-auto w-full max-w-4xl flex-1 px-5 py-12 sm:px-8 sm:py-16">
+    <p class="text-xs font-semibold uppercase text-claude-accent-hover">Service terms</p>
+    <h1 class="mt-3 font-serif text-4xl font-medium leading-tight sm:text-5xl">Terms &amp; Conditions</h1>
+    <p class="mt-4 font-mono text-sm text-claude-muted">Last updated: September 5, 2026 &middot; Revision: 2026-09-05</p>
+    <p class="mt-8 max-w-3xl text-lg leading-7">These conditions set expectations for using JoeLog responsibly. The legal operator identity, business address, governing law, and dispute process are not yet published. Registration also does not currently record acceptance of a specific terms version, so those matters require resolution before these terms should be treated as a complete agreement. Send legal or support questions to <a class="font-semibold underline" href="mailto:aubergine@joelog.com">aubergine@joelog.com</a>.</p>
+
+    <div class="mt-12 max-w-3xl space-y-10">
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Accounts and authorized users</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Provide accurate account information, protect your password and recovery codes, and use multi-factor authentication when appropriate. Organization owners and administrators are responsible for invitations, role assignments, and removing access that is no longer needed. Do not share credentials or use another person's account.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Lawful and careful use</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Use JoeLog only for lawful recordkeeping and collaboration. Do not probe or bypass access controls, disrupt the service, upload malicious material, impersonate another person, scrape other users' information, or use the service to facilitate an unlawful acquisition, disposition, possession, or transfer.</p>
+        <p class="mt-4 leading-7 text-claude-muted">You are responsible for having authority to enter firearm, contact, location, invitee, transferee, document, and identity information. Do not expose another person's sensitive data merely because the application provides a field for it.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Firearm-law notice</h2>
+        <p class="mt-4 leading-7 text-claude-muted">JoeLog organizes records; it does not provide legal advice or determine whether a transaction, transfer, possession, storage practice, or record satisfies federal, state, tribal, or local law. You remain responsible for the law that applies to you.</p>
+        <p class="mt-4 border-l-2 border-claude-accent-hover pl-5 font-semibold leading-7">JoeLog is informed by federal firearm recordkeeping requirements, but it is not currently an ATF-compliant electronic recordkeeping system and must not be used as one.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Your records</h2>
+        <p class="mt-4 leading-7 text-claude-muted">You retain responsibility for the records and files you submit. You must permit JoeLog and its service providers to process that material only as needed to authenticate access, store and display records, create requested outputs, send service messages, protect the application, and operate its features. Do not submit material you lack permission to use.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Availability, changes, and account action</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Features may change and maintenance or failures may interrupt access. JoeLog does not publish an uptime, support-response, backup, disaster-recovery, or data-recovery guarantee. Keep any independent records required for legal compliance or continuity.</p>
+        <p class="mt-4 leading-7 text-claude-muted">Access may be restricted where needed to protect users, investigate misuse, comply with law, or preserve service integrity. Final suspension, termination, export, retention, and account-closure rules are not yet published. Account closure must not be assumed to erase regulated records, audit history, or provider-held data immediately.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Unresolved legal terms</h2>
+        <p class="mt-4 leading-7 text-claude-muted">No billing terms, warranty allocation, liability cap, indemnity, governing law, dispute procedure, or formal change-notice process is stated here because those decisions have not been approved and grounded in live service behavior. Email <a class="font-semibold text-claude-text underline" href="mailto:aubergine@joelog.com">aubergine@joelog.com</a> with legal or support questions. Do not include sensitive data unless JoeLog first provides an approved way to transmit it.</p>
+      </section>
+    </div>
+  </main>
+  {{template "legal-footer" .}}
+</body>
+</html>
+{{end}}

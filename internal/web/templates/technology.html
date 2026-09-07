@@ -1,0 +1,59 @@
+{{define "technology"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An accessible overview of JoeLog's current application architecture and limitations.">
+  <title>Technology Overview</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&amp;family=Inter:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="flex min-h-screen flex-col bg-claude-bg font-sans text-claude-text antialiased">
+  <header class="border-b border-claude-border bg-claude-bg">
+    <div class="mx-auto flex h-18 max-w-4xl items-center justify-between px-5 sm:px-8">
+      <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
+      <a class="text-sm font-semibold text-claude-muted underline hover:text-claude-text" href="/">Home</a>
+    </div>
+  </header>
+  <main class="mx-auto w-full max-w-4xl flex-1 px-5 py-12 sm:px-8 sm:py-16">
+    <p class="text-xs font-semibold uppercase text-claude-accent-hover">Architecture</p>
+    <h1 class="mt-3 font-serif text-4xl font-medium leading-tight sm:text-5xl">Technology Overview</h1>
+    <p class="mt-4 font-mono text-sm text-claude-muted">Last reviewed: September 5, 2026</p>
+    <p class="mt-8 max-w-3xl text-lg leading-7">JoeLog favors server-rendered pages, explicit tenant boundaries, and restrained browser code. This overview describes the application as implemented in the current source; it does not identify a production host or promise an operating environment that has not been confirmed.</p>
+
+    <div class="mt-12 max-w-3xl space-y-10">
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Application and interface</h2>
+        <p class="mt-4 leading-7 text-claude-muted">The server is written in Go using <code class="font-mono text-sm text-claude-text">net/http</code>. HTML templates and static assets are embedded into the application. Most interactions are server-rendered, with HTMX used for targeted page updates and Tailwind CSS utilities used for presentation. This keeps core recordkeeping workflows usable without a large client-side application.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Data boundaries and record history</h2>
+        <p class="mt-4 leading-7 text-claude-muted">MariaDB with InnoDB stores application data. Tenant relationships carry organization identifiers, and membership is checked before an organization's store is opened. Regulated-record workflows preserve versions and audit context instead of treating every correction as an untraceable overwrite.</p>
+        <p class="mt-4 leading-7 text-claude-muted">These are logical application and database boundaries. They are not a claim that every datum is physically isolated or universally encrypted.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Identity and request protection</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Passwords use Argon2id hashes. Authentication uses opaque server-side sessions with revocation, email verification, optional TOTP multi-factor authentication, and recovery codes. State-changing browser workflows use CSRF protection. Public responses add content security, referrer, MIME-sniffing, and framing headers.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Sensitive fields, documents, and mail</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Sensitive Form 4473 response payloads use application-level encryption. Uploaded documents are designed for private S3-compatible object storage with server-side encryption requests and integrity verification. Service email is sent through SMTP with STARTTLS support. Provider names and deployment regions are omitted because the production choices are not confirmed here.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Verification and current limits</h2>
+        <p class="mt-4 leading-7 text-claude-muted">The repository includes Go unit and integration tests, MariaDB-backed checks, and automated browser accessibility checks. Their presence is not evidence of a completed independent audit, penetration test, certification, production uptime level, malware-scanning service, backup policy, or tested disaster-recovery process.</p>
+        <p class="mt-4 border-l-2 border-claude-accent-hover pl-5 font-semibold leading-7">JoeLog is not currently an ATF-compliant electronic recordkeeping system and must not be used as one.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Operational disclosure</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Send privacy, legal, support, technology, and security questions to <a class="font-semibold text-claude-text underline" href="mailto:aubergine@joelog.com">aubergine@joelog.com</a>. Formal safe-harbor and response commitments are not yet published. Do not email sensitive data, and do not perform unauthorized security testing.</p>
+      </section>
+    </div>
+  </main>
+  {{template "legal-footer" .}}
+</body>
+</html>
+{{end}}

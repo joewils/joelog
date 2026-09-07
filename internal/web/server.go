@@ -69,6 +69,18 @@ func NewServer(dependencies Dependencies) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFiles))))
+	staticPage := func(templateName string) http.HandlerFunc {
+		return func(response http.ResponseWriter, _ *http.Request) {
+			response.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if err := templates.ExecuteTemplate(response, templateName, nil); err != nil {
+				http.Error(response, "render page", http.StatusInternalServerError)
+			}
+		}
+	}
+	mux.HandleFunc("GET /privacy", staticPage("privacy"))
+	mux.HandleFunc("GET /terms", staticPage("terms"))
+	mux.HandleFunc("GET /security", staticPage("security"))
+	mux.HandleFunc("GET /technology", staticPage("technology"))
 	mux.HandleFunc("GET /", func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/" {
 			http.NotFound(response, request)

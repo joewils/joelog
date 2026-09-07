@@ -1,0 +1,62 @@
+{{define "privacy"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How JoeLog handles account, firearm collection, and regulated-record information.">
+  <title>Privacy Policy</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&amp;family=Inter:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="flex min-h-screen flex-col bg-claude-bg font-sans text-claude-text antialiased">
+  <header class="border-b border-claude-border bg-claude-bg">
+    <div class="mx-auto flex h-18 max-w-4xl items-center justify-between px-5 sm:px-8">
+      <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
+      <a class="text-sm font-semibold text-claude-muted underline hover:text-claude-text" href="/">Home</a>
+    </div>
+  </header>
+  <main class="mx-auto w-full max-w-4xl flex-1 px-5 py-12 sm:px-8 sm:py-16">
+    <p class="text-xs font-semibold uppercase text-claude-accent-hover">Policy</p>
+    <h1 class="mt-3 font-serif text-4xl font-medium leading-tight sm:text-5xl">Privacy Policy</h1>
+    <p class="mt-4 font-mono text-sm text-claude-muted">Last updated: September 5, 2026 &middot; Revision: 2026-09-05</p>
+    <p class="mt-8 max-w-3xl text-lg leading-7">JoeLog is built to hold private firearm collection records. That can include locations, identity details, documents, and regulated Form 4473 information. Those records deserve deliberate handling, and this page describes what the current application does without promising controls or policies that are not yet in place.</p>
+
+    <div class="mt-12 max-w-3xl space-y-10">
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Scope and current status</h2>
+        <p class="mt-4 leading-7 text-claude-muted">This policy covers information handled through JoeLog. The legal operator name, business address, operating jurisdiction, and geographic availability have not yet been published. Send privacy questions and requests to <a class="font-semibold text-claude-text underline" href="mailto:aubergine@joelog.com">aubergine@joelog.com</a>. Do not include identity documents, firearm data, credentials, or Form 4473 information unless JoeLog first provides an approved way to transmit it.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Information you provide</h2>
+        <p class="mt-4 leading-7 text-claude-muted">JoeLog can store account names and email addresses; organization and collaboration details; firearm descriptions, serial numbers, acquisition and disposition records; contacts and physical locations; uploaded documents; audit history; and information entered into Form 4473 workflows. Form 4473 responses may include highly sensitive identity information and an optional Social Security number.</p>
+        <p class="mt-4 leading-7 text-claude-muted">Only enter information you are authorized to provide. Firearm locations and Form 4473 data are especially sensitive. Avoid optional sensitive fields unless they are necessary for your lawful purpose.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Information collected during use</h2>
+        <p class="mt-4 leading-7 text-claude-muted">JoeLog uses browser cookies for sessions, organization selection, and CSRF protection. Application logs record request details such as method, a redacted path, response status, duration, and request ID. Infrastructure, database, storage, and mail providers may also process operational metadata; the production providers, regions, and retention periods are not yet published.</p>
+        <p class="mt-4 leading-7 text-claude-muted">Pages currently request font files from Google Fonts. That request lets Google receive ordinary connection metadata such as an IP address and browser information. Font delivery should be included in the final provider review or replaced with self-hosted files before launch.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">How information is used and disclosed</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Information is used to authenticate users, operate organizations, maintain collection and regulated-record workflows, provide reports and exports, store documents, send service email, and record security-relevant activity. Organization members, collaborators, guests, or inspectors can see information permitted by their role and the access granted to them.</p>
+        <p class="mt-4 leading-7 text-claude-muted">Service providers may process information needed to run database, object storage, hosting, and mail functions. Information may also need to be preserved or disclosed when legally required. A final subprocessor list and legal-request policy have not yet been published. JoeLog does not currently publish an advertising, sale, or data-sharing commitment beyond these operational facts.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Storage, retention, and security</h2>
+        <p class="mt-4 leading-7 text-claude-muted">Access is organization-scoped and role-based. Passwords are hashed with Argon2id. Sensitive Form 4473 response payloads use application-level encryption. Documents use private S3-compatible object storage with server-side encryption requests and integrity verification. These controls do not mean that every field, log, or storage layer is universally encrypted.</p>
+        <p class="mt-4 leading-7 text-claude-muted">A final retention schedule, backup policy, and deletion procedure have not yet been published. Closing an account must not be understood as immediate or complete erasure: regulated records, audit history, provider records, or legally retained material may need to remain.</p>
+      </section>
+      <section class="border-t border-claude-border pt-7">
+        <h2 class="font-serif text-3xl">Access, correction, and policy changes</h2>
+        <p class="mt-4 leading-7 text-claude-muted">JoeLog supports record review and export in parts of the application. Email <a class="font-semibold text-claude-text underline" href="mailto:aubergine@joelog.com">aubergine@joelog.com</a> to begin an access, correction, closure, deletion, regional-rights, or appeal request. Verification and fulfillment procedures are still being finalized, so do not send sensitive supporting material until you receive instructions.</p>
+        <p class="mt-4 leading-7 text-claude-muted">This policy will change as operator details, providers, retention rules, launch regions, and request procedures are finalized. Material changes should be reviewed before relying on the service for sensitive or regulated records.</p>
+      </section>
+    </div>
+  </main>
+  {{template "legal-footer" .}}
+</body>
+</html>
+{{end}}

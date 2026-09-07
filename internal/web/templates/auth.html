@@ -12,8 +12,8 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="min-h-screen bg-stone-100 font-sans text-zinc-950 antialiased">
-  <main class="mx-auto grid min-h-screen max-w-6xl items-center gap-10 px-5 py-10 lg:grid-cols-[1fr_26rem]">
+<body class="flex min-h-screen flex-col bg-stone-100 font-sans text-zinc-950 antialiased">
+  <main class="mx-auto grid w-full flex-1 items-center gap-10 px-5 py-10 lg:max-w-6xl lg:grid-cols-[1fr_26rem]">
     <section>
       <a class="font-serif text-2xl font-semibold text-zinc-950" href="/">JoeLog</a>
       <h1 class="mt-8 max-w-xl text-4xl font-semibold leading-tight sm:text-5xl">{{.Title}}</h1>
@@ -44,6 +44,7 @@
       <p class="mt-6 text-sm text-zinc-600">{{if eq .Title "Sign in"}}Need an account? <a class="font-semibold underline" href="/register">Create one</a> · <a class="font-semibold underline" href="/forgot-password">Reset password</a>{{else}}Already registered? <a class="font-semibold underline" href="/login">Sign in</a>{{end}}</p>
     </section>
   </main>
+  {{template "legal-footer" .}}
 </body>
 </html>
 {{end}}

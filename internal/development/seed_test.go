@@ -103,3 +103,13 @@ func TestSeedRejectsProduction(t *testing.T) {
 		t.Fatalf("expected production seed rejection, got %v", err)
 	}
 }
+
+func TestSeedRejectsNilManager(t *testing.T) {
+	_, err := Seed(context.Background(), "test", nil)
+	if err == nil {
+		t.Fatal("expected nil database manager rejection")
+	}
+	if err.Error() != "database manager must not be nil" {
+		t.Fatalf("nil database manager error=%q, want %q", err, "database manager must not be nil")
+	}
+}

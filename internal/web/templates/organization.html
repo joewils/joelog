@@ -10,8 +10,8 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="min-h-screen bg-stone-100 font-sans text-zinc-950 antialiased">
-  <main class="mx-auto max-w-2xl px-5 py-12">
+<body class="flex min-h-screen flex-col bg-stone-100 font-sans text-zinc-950 antialiased">
+  <main class="mx-auto w-full max-w-2xl flex-1 px-5 py-12">
     <a class="font-serif text-2xl font-semibold" href="/app">JoeLog</a>
     <h1 class="mt-8 text-3xl font-semibold">Create your collection</h1>
     <p class="mt-2 text-zinc-600">Give your firearm collection a private record and an isolated storage boundary.</p>
@@ -32,6 +32,7 @@
       </form>
     </section>
   </main>
+  {{template "legal-footer" .}}
 </body>
 </html>
 {{end}}
