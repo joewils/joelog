@@ -15,6 +15,7 @@ import (
 	"github.com/joewils/joeffl/internal/development"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/storage"
 )
 
 func main() {
@@ -45,7 +46,14 @@ func run(ctx context.Context, arguments []string) error {
 			return err
 		}
 		defer manager.Close()
-		result, err := development.Seed(ctx, cfg.Environment, manager)
+		objectStore, err := storage.NewLocalStore(cfg.ObjectStorageDir)
+		if err != nil {
+			return err
+		}
+		result, err := development.Seed(ctx, cfg.Environment, manager, development.SeedOptions{
+			Objects:     objectStore,
+			Form4473Key: cfg.Form4473Key,
+		})
 		if err != nil {
 			return err
 		}

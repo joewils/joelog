@@ -2,18 +2,20 @@ package development
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/administration"
+	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
-	"github.com/joewils/joeffl/internal/inventory"
-	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/storage"
 )
 
 const (
@@ -21,48 +23,65 @@ const (
 	organizationSlug    = "test-organization"
 )
 
+// SeedOptions carries the dependencies the richer seed needs. Zero values are
+// replaced with development-safe defaults so tests can pass SeedOptions{}.
+type SeedOptions struct {
+	Objects     documents.ObjectStore
+	Form4473Key []byte
+}
+
+func (options SeedOptions) withDefaults() (SeedOptions, error) {
+	if options.Objects == nil {
+		dir, err := os.MkdirTemp("", "joeffl-seed-objects-")
+		if err != nil {
+			return SeedOptions{}, fmt.Errorf("create development object storage: %w", err)
+		}
+		store, err := storage.NewLocalStore(dir)
+		if err != nil {
+			return SeedOptions{}, fmt.Errorf("open development object storage: %w", err)
+		}
+		options.Objects = store
+	}
+	if len(options.Form4473Key) != 32 {
+		key := sha256.Sum256([]byte("joeffl-development-only-form-4473-key"))
+		options.Form4473Key = key[:]
+	}
+	return options, nil
+}
+
 type SeedResult struct {
-	OrganizationID  string `json:"organization_id"`
-	Organization    string `json:"organization"`
-	AdminEmail      string `json:"admin_email"`
-	Collaborator    string `json:"collaborator_email"`
-	FirearmsCreated int    `json:"firearms_created"`
-	FirearmsTotal   int    `json:"firearms_total"`
+	OrganizationID   string `json:"organization_id"`
+	Organization     string `json:"organization"`
+	AdminEmail       string `json:"admin_email"`
+	Collaborator     string `json:"collaborator_email"`
+	AdminMember      string `json:"admin_member_email"`
+	GuestEmail       string `json:"guest_email"`
+	InspectorEmail   string `json:"inspector_email"`
+	PendingInvite    string `json:"pending_invite_email"`
+	FirearmsCreated  int    `json:"firearms_created"`
+	FirearmsTotal    int    `json:"firearms_total"`
+	FirearmsDisposed int    `json:"firearms_disposed"`
+	ContactsTotal    int    `json:"contacts_total"`
+	LocationsTotal   int    `json:"locations_total"`
+	DocumentsTotal   int    `json:"documents_total"`
+	PossessionEvents int    `json:"possession_events"`
+	Forms4473Total   int    `json:"forms_4473_total"`
+	InspectorGrants  int    `json:"inspector_grants"`
+	AuditsTotal      int    `json:"audits_total"`
 }
 
-type firearmSeed struct {
-	serialNumber string
-	manufacturer string
-	model        string
-	caliber      string
-	firearmType  string
-	date         string
-	price        int64
-	book         string
-}
-
-var developmentFirearms = []firearmSeed{
-	{serialNumber: "DEV-R-001", manufacturer: "Ruger", model: "10/22 Carbine", caliber: ".22 LR", firearmType: "Rifle", date: "2026-01-03", price: 32900, book: "rifles"},
-	{serialNumber: "DEV-R-002", manufacturer: "Smith & Wesson", model: "M&P15 Sport II", caliber: "5.56 NATO", firearmType: "Rifle", date: "2026-01-17", price: 74900, book: "rifles"},
-	{serialNumber: "DEV-R-003", manufacturer: "Henry", model: "Big Boy", caliber: ".357 Magnum", firearmType: "Rifle", date: "2026-02-08", price: 99900, book: "rifles"},
-	{serialNumber: "DEV-R-004", manufacturer: "Savage Arms", model: "110 Hunter", caliber: ".308 Winchester", firearmType: "Rifle", date: "2026-02-21", price: 82900, book: "rifles"},
-	{serialNumber: "DEV-R-005", manufacturer: "CZ", model: "457 American", caliber: ".22 LR", firearmType: "Rifle", date: "2026-03-14", price: 64900, book: "rifles"},
-	{serialNumber: "DEV-R-006", manufacturer: "Springfield Armory", model: "M1A Standard", caliber: ".308 Winchester", firearmType: "Rifle", date: "2026-04-04", price: 179900, book: "rifles"},
-	{serialNumber: "DEV-R-007", manufacturer: "Marlin", model: "1895 Guide Gun", caliber: ".45-70 Government", firearmType: "Rifle", date: "2026-04-25", price: 119900, book: "rifles"},
-	{serialNumber: "DEV-P-001", manufacturer: "Glock", model: "19 Gen5", caliber: "9mm", firearmType: "Pistol", date: "2026-05-09", price: 57900, book: "pistols"},
-	{serialNumber: "DEV-P-002", manufacturer: "SIG Sauer", model: "P320 Compact", caliber: "9mm", firearmType: "Pistol", date: "2026-05-23", price: 64900, book: "pistols"},
-	{serialNumber: "DEV-P-003", manufacturer: "Smith & Wesson", model: "Model 686", caliber: ".357 Magnum", firearmType: "Revolver", date: "2026-06-06", price: 94900, book: "pistols"},
-	{serialNumber: "DEV-P-004", manufacturer: "Ruger", model: "Mark IV Target", caliber: ".22 LR", firearmType: "Pistol", date: "2026-06-20", price: 54900, book: "pistols"},
-	{serialNumber: "DEV-P-005", manufacturer: "CZ", model: "75 B", caliber: "9mm", firearmType: "Pistol", date: "2026-07-11", price: 69900, book: "pistols"},
-	{serialNumber: "DEV-P-006", manufacturer: "Colt", model: "1911 Government", caliber: ".45 ACP", firearmType: "Pistol", date: "2026-08-01", price: 109900, book: "pistols"},
-}
-
-func Seed(ctx context.Context, environment string, manager *database.MariaDBManager) (SeedResult, error) {
+// Seed builds a rich development demo organization. It is idempotent: a second
+// run creates nothing new and returns the same identifiers.
+func Seed(ctx context.Context, environment string, manager *database.MariaDBManager, options SeedOptions) (SeedResult, error) {
 	if environment != "development" && environment != "test" {
 		return SeedResult{}, errors.New("development seed is disabled outside development and test")
 	}
 	if manager == nil {
 		return SeedResult{}, errors.New("database manager must not be nil")
+	}
+	options, err := options.withDefaults()
+	if err != nil {
+		return SeedResult{}, err
 	}
 
 	auth, err := identity.NewAuthService(manager.Control())
@@ -84,14 +103,48 @@ func Seed(ctx context.Context, environment string, manager *database.MariaDBMana
 	if err != nil {
 		return SeedResult{}, err
 	}
-	created, total, err := ensureInventory(ctx, manager, organizationID, admin.ID)
+
+	inventory, err := buildInventory(ctx, manager, organizationID, admin.ID)
 	if err != nil {
 		return SeedResult{}, err
 	}
+	collaboration, err := ensureCollaborators(ctx, manager, auth, organizationID, admin.ID)
+	if err != nil {
+		return SeedResult{}, err
+	}
+	possessionEvents, err := ensurePossession(ctx, inventory)
+	if err != nil {
+		return SeedResult{}, err
+	}
+	disposed, err := ensureDispositions(ctx, inventory)
+	if err != nil {
+		return SeedResult{}, err
+	}
+	if err := ensureCorrection(ctx, inventory); err != nil {
+		return SeedResult{}, err
+	}
+	documentsTotal, err := ensureDocuments(ctx, inventory, options.Objects, admin.ID)
+	if err != nil {
+		return SeedResult{}, err
+	}
+	formsTotal, err := ensureForms4473(ctx, inventory, options.Form4473Key, admin.ID)
+	if err != nil {
+		return SeedResult{}, err
+	}
+	grants, audits, err := ensureReports(ctx, inventory, admin.ID, collaboration.inspectorID)
+	if err != nil {
+		return SeedResult{}, err
+	}
+
 	return SeedResult{
 		OrganizationID: organizationID, Organization: "Test Organization",
 		AdminEmail: admin.Email, Collaborator: collaborator.Email,
-		FirearmsCreated: created, FirearmsTotal: total,
+		AdminMember: collaboration.adminEmail, GuestEmail: collaboration.guestEmail,
+		InspectorEmail: collaboration.inspectorEmail, PendingInvite: collaboration.pendingEmail,
+		FirearmsCreated: inventory.created, FirearmsTotal: inventory.total, FirearmsDisposed: disposed,
+		ContactsTotal: len(inventory.contacts), LocationsTotal: len(inventory.locations),
+		DocumentsTotal: documentsTotal, PossessionEvents: possessionEvents,
+		Forms4473Total: formsTotal, InspectorGrants: grants, AuditsTotal: audits,
 	}, nil
 }
 
@@ -200,127 +253,6 @@ func ensureOrganization(ctx context.Context, manager *database.MariaDBManager, a
 		return "", fmt.Errorf("commit development membership setup: %w", err)
 	}
 	return organizationID, nil
-}
-
-func ensureInventory(ctx context.Context, manager *database.MariaDBManager, organizationID, adminID string) (int, int, error) {
-	store, err := manager.ForOrganization(ctx, organizationID)
-	if err != nil {
-		return 0, 0, fmt.Errorf("open development organization: %w", err)
-	}
-	service, err := inventory.NewService(store, adminID, organizations.RoleOwner)
-	if err != nil {
-		return 0, 0, fmt.Errorf("create development inventory service: %w", err)
-	}
-	books, err := ensureBooks(ctx, service)
-	if err != nil {
-		return 0, 0, err
-	}
-	contact, err := ensureContact(ctx, service)
-	if err != nil {
-		return 0, 0, err
-	}
-	created := 0
-	for _, firearm := range developmentFirearms {
-		var exists int
-		if err := store.DB().QueryRowContext(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM firearm_record_versions
-				WHERE organization_id = ? AND serial_number = ?
-			)
-		`, organizationID, firearm.serialNumber).Scan(&exists); err != nil {
-			return created, 0, fmt.Errorf("check development firearm %s: %w", firearm.serialNumber, err)
-		}
-		if exists == 1 {
-			continue
-		}
-		price := firearm.price
-		if _, err := service.Acquire(ctx, inventory.AcquisitionInput{
-			BookID: books[firearm.book].ID, SerialNumber: firearm.serialNumber,
-			Manufacturer: firearm.manufacturer, Model: firearm.model, Caliber: firearm.caliber,
-			FirearmType: firearm.firearmType, AcquisitionDate: firearm.date,
-			AcquisitionContactID: contact.ID, PurchasePriceCents: &price,
-		}); err != nil {
-			return created, 0, fmt.Errorf("seed development firearm %s: %w", firearm.serialNumber, err)
-		}
-		created++
-	}
-	var total int
-	if err := store.DB().QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM firearm_records records
-		JOIN firearm_record_versions versions
-		  ON versions.organization_id = records.organization_id
-		 AND versions.firearm_id = records.id
-		 AND versions.version = records.current_version
-		WHERE records.organization_id = ? AND versions.serial_number LIKE 'DEV-%'
-	`, organizationID).Scan(&total); err != nil {
-		return created, 0, fmt.Errorf("count development firearms: %w", err)
-	}
-	return created, total, nil
-}
-
-func ensureBooks(ctx context.Context, service *inventory.Service) (map[string]inventory.BoundBook, error) {
-	licenses, err := service.ListLicenses(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list development books: %w", err)
-	}
-	var license inventory.License
-	for _, candidate := range licenses {
-		if candidate.DisplayName == "Test Collection" {
-			license = candidate
-			break
-		}
-	}
-	if license.ID == "" {
-		license, err = service.CreateLicense(ctx, inventory.LicenseInput{DisplayName: "Test Collection", LicenseType: inventory.LicensePersonal})
-		if err != nil {
-			return nil, fmt.Errorf("create development license: %w", err)
-		}
-	}
-	books := make(map[string]inventory.BoundBook)
-	for _, book := range license.Books {
-		switch book.DisplayName {
-		case "Test Rifles":
-			books["rifles"] = book
-		case "Test Pistols":
-			books["pistols"] = book
-		}
-	}
-	for _, desired := range []struct {
-		key      string
-		name     string
-		category inventory.BookCategory
-	}{{"rifles", "Test Rifles", inventory.BookLongGun}, {"pistols", "Test Pistols", inventory.BookHandgun}} {
-		if books[desired.key].ID != "" {
-			continue
-		}
-		book, err := service.CreateBook(ctx, inventory.BookInput{LicenseID: license.ID, DisplayName: desired.name, Category: desired.category})
-		if err != nil {
-			return nil, fmt.Errorf("create development book %s: %w", desired.name, err)
-		}
-		books[desired.key] = book
-	}
-	return books, nil
-}
-
-func ensureContact(ctx context.Context, service *inventory.Service) (inventory.Contact, error) {
-	contacts, err := service.ListContacts(ctx)
-	if err != nil {
-		return inventory.Contact{}, fmt.Errorf("list development contacts: %w", err)
-	}
-	for _, contact := range contacts {
-		if contact.DisplayName == "Development Seed Source" {
-			return contact, nil
-		}
-	}
-	contact, err := service.CreateContact(ctx, inventory.ContactInput{
-		ContactType: inventory.ContactBusiness, DisplayName: "Development Seed Source",
-		AddressLine1: "100 Test Bench Way", City: "Portland", StateCode: "OR", PostalCode: "97205", CountryCode: "US",
-	})
-	if err != nil {
-		return inventory.Contact{}, fmt.Errorf("create development contact: %w", err)
-	}
-	return contact, nil
 }
 
 func formatTime(value time.Time) string {
