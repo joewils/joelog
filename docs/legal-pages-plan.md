@@ -69,7 +69,7 @@ Page copy must distinguish implemented behavior, planned behavior, and policy de
 
 ## Decisions Required Before Drafting Final Copy
 
-The owner should answer these in writing. Legal counsel should approve items that establish contractual rights or regulatory obligations.
+The owner should answer these in writing before drafting final copy.
 
 ### Business and Contact
 
@@ -102,7 +102,7 @@ The owner should answer these in writing. Legal counsel should approve items tha
 ### Security Disclosure Program
 
 - In-scope hosts and systems, and explicitly out-of-scope testing.
-- Safe-harbor language approved by counsel.
+- Safe-harbor language approved by the owner.
 - Prohibited actions, especially accessing firearm locations, records, documents, or other users' data.
 - Acknowledgement, update, and remediation targets that operations can actually meet.
 - Coordinated-disclosure expectations, reporter credit, and bounty status.
@@ -148,7 +148,7 @@ Keep the tone direct and readable while preserving enforceable language. Propose
 9. Fees and cancellation only if supported by live billing behavior.
 10. Warranty disclaimer, limitation of liability, indemnity, governing law, disputes, changes, and contact.
 
-Counsel must decide whether publication requires versioned clickwrap assent during registration. If it does, that work must be planned and approved separately or added to implementation scope before the terms go live.
+The owner must decide whether publication requires versioned clickwrap assent during registration. If it does, that work must be planned and approved separately or added to implementation scope before the terms go live.
 
 ### Security and Responsible Disclosure
 
@@ -190,7 +190,7 @@ Implementation begins only after owner approval of this plan and approval of fin
 - Draft original page copy from the approved facts and content briefs.
 - Add an effective date and revision identifier to Privacy and Terms; add a last-reviewed date to Security and Technology.
 - Trace each technical or operational assertion to current code, production configuration, or an approved policy owner.
-- Obtain legal review for Privacy and Terms and security/operations review for Security and Technology.
+- Obtain security/operations review for Security and Technology.
 
 ### 2. Add Public Page Rendering
 
@@ -240,7 +240,7 @@ Implementation begins only after owner approval of this plan and approval of fin
 
 ### 6. Publication Gate
 
-- Legal approves the exact Privacy and Terms revisions and the assent approach.
+- Owner approves the exact Privacy and Terms revisions and the assent approach.
 - Security approves every control claim and the responsible-disclosure boundaries.
 - Operations confirms production vendors, regions, logging, storage, TLS, retention, backup status, and monitoring and escalation ownership for `aubergine@joelog.com`.
 - Product confirms page names, canonical routes, effective dates, and navigation labels.
@@ -253,7 +253,7 @@ Implementation begins only after owner approval of this plan and approval of fin
 - No published claim exceeds verified implementation or approved production operations.
 - Privacy identifies sensitive data categories, cookies, sharing, providers, retention, request rights, and regulated-record exceptions accurately.
 - Terms preserve the non-ATF-compliance notice and make users responsible for lawful use and authority over submitted data.
-- Security provides a monitored disclosure path and only the response commitments operations and counsel approved.
+- Security provides a monitored disclosure path and only the response commitments operations approved.
 - Technology distinguishes live architecture from plans and does not expose unnecessary operational detail.
 - Every customer-facing full HTML document includes exactly one footer with all four links.
 - HTML fragments and non-HTML responses do not contain the footer.
