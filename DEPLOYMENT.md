@@ -219,6 +219,16 @@ Use a submission relay that advertises and requires STARTTLS, normally on port
 SMTP on port 465. Credentials may be omitted only when the relay intentionally
 accepts the NFSN source without authentication.
 
+JoeLog uses Resend as its transactional relay:
+
+1. Authenticate the sending domain in Resend (Domains -> Add Domain) and add
+   the DKIM, SPF, and return-path DNS records it generates before relying on
+   production sends.
+2. Create an API key scoped to sending access only, not full account access.
+3. Configure `smtp.resend.com:587` (STARTTLS, not the implicit-TLS port),
+   username `resend`, and the API key as the password. `SMTP_FROM` must match
+   the verified domain.
+
 ### Encryption keys
 
 Generate two independent 32-byte keys on a trusted workstation:
@@ -292,10 +302,15 @@ MFA_ENCRYPTION_KEY='<first-base64-key>'
 FORM_4473_ENCRYPTION_KEY='<second-base64-key>'
 EXPOSE_DEVELOPMENT_TOKENS=false
 
-SMTP_ADDRESS=smtp.example.com:587
-SMTP_USERNAME='<smtp-user>'
-SMTP_PASSWORD='<smtp-password>'
-SMTP_FROM='JoeLog <noreply@example.com>'
+SMTP_ADDRESS=smtp.resend.com:587
+SMTP_USERNAME=resend
+SMTP_PASSWORD='<resend-api-key>'
+SMTP_FROM='JoeLog <noreply@joelog.com>'
+
+GEOIP_BLOCKING_ENABLED=true
+GEOIP_ALLOWED_COUNTRIES=US
+GEOIP_TRUSTED_PROXIES=127.0.0.0/8,::1/128
+GEOIP_FAIL_OPEN=true
 ```
 
 Choose an unused NFSN proxy port from 1024 through 65535. `PUBLIC_BASE_URL` must
@@ -312,6 +327,28 @@ Keep `ADMIN_MUTATIONS_ENABLED=false` for the initial read-only deployment. Set
 it to `true` only after the read-only interface, audit stream, operator access,
 and production-like restore have been reviewed. Restart the daemon after
 changing either administration setting.
+
+## Country blocking (GeoIP)
+
+The daemon rejects requests whose client IP resolves outside
+`GEOIP_ALLOWED_COUNTRIES` (default `US`) using an embedded MaxMind
+GeoLite2-Country database. Because the daemon binds to loopback behind the NFSN
+proxy, `GEOIP_TRUSTED_PROXIES` must list the proxy peer so the guard reads the
+forwarded client address instead of the loopback hop; only forwarded headers
+from a trusted peer are honored. Verify the proxy's forwarded header behavior
+with log-only observation before enforcing. `GEOIP_FAIL_OPEN=true` keeps the
+service available if the embedded database fails to load.
+
+The database is embedded at build time. Refresh it periodically (roughly
+monthly) on a trusted workstation, then rebuild and redeploy:
+
+```sh
+sh scripts/update-geoip.sh
+```
+
+Record the printed SHA-256 checksum with the release. GeoLite2 data includes
+MaxMind attribution requirements; keep the attribution on the public technology
+or security page.
 
 Before granting platform access, the operator must create a normal JoeLog
 account, verify its email address, and enable MFA. Bootstrap at least two named

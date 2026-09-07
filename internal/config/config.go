@@ -13,40 +13,44 @@ import (
 )
 
 type Config struct {
-	Environment        string
-	HTTPAddress        string
-	MariaDBAddress     string
-	MariaDBName        string
-	MariaDBUsername    string
-	MariaDBPassword    string
-	MariaDBTLSMode     string
-	MariaDBTLSCAFile   string
-	MariaDBServerName  string
-	MariaDBConnectTime time.Duration
-	MariaDBReadTime    time.Duration
-	MariaDBWriteTime   time.Duration
-	MariaDBMaxOpen     int
-	MariaDBMaxIdle     int
-	MariaDBMaxLifetime time.Duration
-	ObjectDriver       string
-	ObjectStorageDir   string
-	S3Endpoint         string
-	S3Bucket           string
-	S3AccessKey        string
-	S3SecretKey        string
-	S3Secure           bool
-	SecureCookies      bool
-	PublicBaseURL      string
-	AdminBaseURL       string
-	AdminHost          string
-	AdminMutations     bool
-	MFAEncryptionKey   []byte
-	Form4473Key        []byte
-	SMTPAddress        string
-	SMTPUsername       string
-	SMTPPassword       string
-	SMTPFrom           string
-	ExposeDevTokens    bool
+	Environment           string
+	HTTPAddress           string
+	MariaDBAddress        string
+	MariaDBName           string
+	MariaDBUsername       string
+	MariaDBPassword       string
+	MariaDBTLSMode        string
+	MariaDBTLSCAFile      string
+	MariaDBServerName     string
+	MariaDBConnectTime    time.Duration
+	MariaDBReadTime       time.Duration
+	MariaDBWriteTime      time.Duration
+	MariaDBMaxOpen        int
+	MariaDBMaxIdle        int
+	MariaDBMaxLifetime    time.Duration
+	ObjectDriver          string
+	ObjectStorageDir      string
+	S3Endpoint            string
+	S3Bucket              string
+	S3AccessKey           string
+	S3SecretKey           string
+	S3Secure              bool
+	SecureCookies         bool
+	PublicBaseURL         string
+	AdminBaseURL          string
+	AdminHost             string
+	AdminMutations        bool
+	MFAEncryptionKey      []byte
+	Form4473Key           []byte
+	SMTPAddress           string
+	SMTPUsername          string
+	SMTPPassword          string
+	SMTPFrom              string
+	ExposeDevTokens       bool
+	GeoIPBlockingEnabled  bool
+	GeoIPAllowedCountries []string
+	GeoIPTrustedProxies   []*net.IPNet
+	GeoIPFailOpen         bool
 }
 
 func Load() (Config, error) {
@@ -111,40 +115,65 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("parse ADMIN_MUTATIONS_ENABLED: %w", err)
 	}
 
+	geoIPEnabledDefault := "true"
+	if environment == "development" || environment == "test" {
+		geoIPEnabledDefault = "false"
+	}
+	geoIPBlockingEnabled, err := strconv.ParseBool(envOrDefault("GEOIP_BLOCKING_ENABLED", geoIPEnabledDefault))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse GEOIP_BLOCKING_ENABLED: %w", err)
+	}
+	geoIPFailOpen, err := strconv.ParseBool(envOrDefault("GEOIP_FAIL_OPEN", "true"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse GEOIP_FAIL_OPEN: %w", err)
+	}
+	geoIPAllowedCountries, err := parseCountryCodes(envOrDefault("GEOIP_ALLOWED_COUNTRIES", "US"))
+	if err != nil {
+		return Config{}, err
+	}
+	geoIPTrustedProxies, err := parseCIDRList(envOrDefault("GEOIP_TRUSTED_PROXIES", "127.0.0.0/8,::1/128"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
-		Environment:        environment,
-		HTTPAddress:        envOrDefault("HTTP_ADDRESS", ":8080"),
-		MariaDBAddress:     strings.TrimSpace(envOrDefault("MARIADB_ADDRESS", "127.0.0.1:3306")),
-		MariaDBName:        strings.TrimSpace(envOrDefault("MARIADB_DATABASE", "joeffl")),
-		MariaDBUsername:    strings.TrimSpace(envOrDefault("MARIADB_USERNAME", "joeffl")),
-		MariaDBPassword:    os.Getenv("MARIADB_PASSWORD"),
-		MariaDBTLSMode:     strings.ToLower(strings.TrimSpace(envOrDefault("MARIADB_TLS_MODE", "disabled"))),
-		MariaDBTLSCAFile:   strings.TrimSpace(os.Getenv("MARIADB_TLS_CA_FILE")),
-		MariaDBServerName:  strings.TrimSpace(os.Getenv("MARIADB_TLS_SERVER_NAME")),
-		MariaDBConnectTime: mariaDBConnectTime,
-		MariaDBReadTime:    mariaDBReadTime,
-		MariaDBWriteTime:   mariaDBWriteTime,
-		MariaDBMaxOpen:     mariaDBMaxOpen,
-		MariaDBMaxIdle:     mariaDBMaxIdle,
-		MariaDBMaxLifetime: mariaDBMaxLifetime,
-		ObjectDriver:       strings.ToLower(strings.TrimSpace(envOrDefault("OBJECT_STORAGE_DRIVER", "local"))),
-		ObjectStorageDir:   envOrDefault("OBJECT_STORAGE_DIR", "var/objects"),
-		S3Endpoint:         strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
-		S3Bucket:           strings.TrimSpace(os.Getenv("S3_BUCKET")),
-		S3AccessKey:        os.Getenv("S3_ACCESS_KEY"),
-		S3SecretKey:        os.Getenv("S3_SECRET_KEY"),
-		S3Secure:           s3Secure,
-		SecureCookies:      secureCookies,
-		PublicBaseURL:      publicBaseURL,
-		AdminBaseURL:       adminBaseURL,
-		AdminMutations:     adminMutations,
-		MFAEncryptionKey:   mfaEncryptionKey,
-		Form4473Key:        form4473Key,
-		SMTPAddress:        strings.TrimSpace(os.Getenv("SMTP_ADDRESS")),
-		SMTPUsername:       os.Getenv("SMTP_USERNAME"),
-		SMTPPassword:       os.Getenv("SMTP_PASSWORD"),
-		SMTPFrom:           strings.TrimSpace(os.Getenv("SMTP_FROM")),
-		ExposeDevTokens:    exposeDevTokens && (environment == "development" || environment == "test"),
+		Environment:           environment,
+		HTTPAddress:           envOrDefault("HTTP_ADDRESS", ":8080"),
+		MariaDBAddress:        strings.TrimSpace(envOrDefault("MARIADB_ADDRESS", "127.0.0.1:3306")),
+		MariaDBName:           strings.TrimSpace(envOrDefault("MARIADB_DATABASE", "joeffl")),
+		MariaDBUsername:       strings.TrimSpace(envOrDefault("MARIADB_USERNAME", "joeffl")),
+		MariaDBPassword:       os.Getenv("MARIADB_PASSWORD"),
+		MariaDBTLSMode:        strings.ToLower(strings.TrimSpace(envOrDefault("MARIADB_TLS_MODE", "disabled"))),
+		MariaDBTLSCAFile:      strings.TrimSpace(os.Getenv("MARIADB_TLS_CA_FILE")),
+		MariaDBServerName:     strings.TrimSpace(os.Getenv("MARIADB_TLS_SERVER_NAME")),
+		MariaDBConnectTime:    mariaDBConnectTime,
+		MariaDBReadTime:       mariaDBReadTime,
+		MariaDBWriteTime:      mariaDBWriteTime,
+		MariaDBMaxOpen:        mariaDBMaxOpen,
+		MariaDBMaxIdle:        mariaDBMaxIdle,
+		MariaDBMaxLifetime:    mariaDBMaxLifetime,
+		ObjectDriver:          strings.ToLower(strings.TrimSpace(envOrDefault("OBJECT_STORAGE_DRIVER", "local"))),
+		ObjectStorageDir:      envOrDefault("OBJECT_STORAGE_DIR", "var/objects"),
+		S3Endpoint:            strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		S3Bucket:              strings.TrimSpace(os.Getenv("S3_BUCKET")),
+		S3AccessKey:           os.Getenv("S3_ACCESS_KEY"),
+		S3SecretKey:           os.Getenv("S3_SECRET_KEY"),
+		S3Secure:              s3Secure,
+		SecureCookies:         secureCookies,
+		PublicBaseURL:         publicBaseURL,
+		AdminBaseURL:          adminBaseURL,
+		AdminMutations:        adminMutations,
+		MFAEncryptionKey:      mfaEncryptionKey,
+		Form4473Key:           form4473Key,
+		SMTPAddress:           strings.TrimSpace(os.Getenv("SMTP_ADDRESS")),
+		SMTPUsername:          os.Getenv("SMTP_USERNAME"),
+		SMTPPassword:          os.Getenv("SMTP_PASSWORD"),
+		SMTPFrom:              strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		ExposeDevTokens:       exposeDevTokens && (environment == "development" || environment == "test"),
+		GeoIPBlockingEnabled:  geoIPBlockingEnabled,
+		GeoIPAllowedCountries: geoIPAllowedCountries,
+		GeoIPTrustedProxies:   geoIPTrustedProxies,
+		GeoIPFailOpen:         geoIPFailOpen,
 	}
 
 	if cfg.HTTPAddress == "" {
@@ -271,6 +300,49 @@ func validDatabaseIdentifier(value string) bool {
 	}
 	for _, character := range value {
 		if (character < 'a' || character > 'z') && (character < 'A' || character > 'Z') && (character < '0' || character > '9') && character != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseCountryCodes(raw string) ([]string, error) {
+	var codes []string
+	for _, token := range strings.Split(raw, ",") {
+		code := strings.ToUpper(strings.TrimSpace(token))
+		if code == "" {
+			continue
+		}
+		if len(code) != 2 || !isASCIILetters(code) {
+			return nil, fmt.Errorf("GEOIP_ALLOWED_COUNTRIES must be a comma-separated list of ISO 3166-1 alpha-2 codes, got %q", token)
+		}
+		codes = append(codes, code)
+	}
+	if len(codes) == 0 {
+		return nil, fmt.Errorf("GEOIP_ALLOWED_COUNTRIES must contain at least one country code")
+	}
+	return codes, nil
+}
+
+func parseCIDRList(raw string) ([]*net.IPNet, error) {
+	var networks []*net.IPNet
+	for _, token := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(token)
+		if entry == "" {
+			continue
+		}
+		_, network, err := net.ParseCIDR(entry)
+		if err != nil {
+			return nil, fmt.Errorf("GEOIP_TRUSTED_PROXIES entry %q is not a valid CIDR: %w", entry, err)
+		}
+		networks = append(networks, network)
+	}
+	return networks, nil
+}
+
+func isASCIILetters(value string) bool {
+	for _, character := range value {
+		if (character < 'a' || character > 'z') && (character < 'A' || character > 'Z') {
 			return false
 		}
 	}

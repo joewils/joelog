@@ -103,6 +103,53 @@ func TestLoadRequiresDedicatedHTTPSAdminHostInProduction(t *testing.T) {
 	}
 }
 
+func TestLoadGeoIPDefaults(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load default configuration: %v", err)
+	}
+	if cfg.GeoIPBlockingEnabled {
+		t.Fatal("expected GeoIP blocking disabled in development")
+	}
+	if !cfg.GeoIPFailOpen {
+		t.Fatal("expected GeoIP fail-open default")
+	}
+	if len(cfg.GeoIPAllowedCountries) != 1 || cfg.GeoIPAllowedCountries[0] != "US" {
+		t.Fatalf("expected default allow-list [US], got %v", cfg.GeoIPAllowedCountries)
+	}
+	if len(cfg.GeoIPTrustedProxies) == 0 {
+		t.Fatal("expected default trusted proxies")
+	}
+}
+
+func TestLoadGeoIPEnabledByDefaultInProduction(t *testing.T) {
+	setProductionEnvironment(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load production configuration: %v", err)
+	}
+	if !cfg.GeoIPBlockingEnabled {
+		t.Fatal("expected GeoIP blocking enabled outside development")
+	}
+}
+
+func TestLoadRejectsInvalidGeoIPCountry(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("GEOIP_ALLOWED_COUNTRIES", "USA")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid ISO country code to be rejected")
+	}
+}
+
+func TestLoadRejectsInvalidGeoIPTrustedProxy(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("GEOIP_TRUSTED_PROXIES", "not-a-cidr")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid trusted proxy CIDR to be rejected")
+	}
+}
+
 func setProductionEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("APP_ENV", "production")

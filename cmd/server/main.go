@@ -17,6 +17,7 @@ import (
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
 	"github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/geoip"
 	platformmail "github.com/joewils/joeffl/internal/platform/mail"
 	"github.com/joewils/joeffl/internal/platform/storage"
 	"github.com/joewils/joeffl/internal/web"
@@ -114,6 +115,33 @@ func main() {
 		})
 		sharedAdminHost := cfg.Environment == "development" || cfg.Environment == "test"
 		rootHandler = adminweb.RouteByHost(cfg.AdminHost, sharedAdminHost, adminHandler, publicHandler)
+	}
+
+	if cfg.GeoIPBlockingEnabled {
+		resolver, err := geoip.NewResolver()
+		if err != nil {
+			if !cfg.GeoIPFailOpen {
+				logger.Error("load geoip database", "error", err)
+				os.Exit(1)
+			}
+			logger.Error("load geoip database; continuing without country blocking", "error", err)
+		} else {
+			defer func() {
+				if err := resolver.Close(); err != nil {
+					logger.Error("close geoip database", "error", err)
+				}
+			}()
+			guard := geoip.NewGuard(geoip.GuardOptions{
+				Resolver:         resolver,
+				AllowedCountries: cfg.GeoIPAllowedCountries,
+				TrustedProxies:   cfg.GeoIPTrustedProxies,
+				Logger:           logger,
+			})
+			rootHandler = guard.Middleware(rootHandler)
+			logger.Info("geoip country blocking enabled",
+				"allowed_countries", cfg.GeoIPAllowedCountries,
+				"database_build", resolver.BuildTime().Format(time.RFC3339))
+		}
 	}
 
 	server := &http.Server{

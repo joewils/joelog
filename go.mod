@@ -7,6 +7,7 @@ require (
 	github.com/go-sql-driver/mysql v1.8.1
 	github.com/google/uuid v1.6.0
 	github.com/minio/minio-go/v7 v7.0.85
+	github.com/oschwald/maxminddb-golang v1.13.1
 	github.com/phpdave11/gofpdf v1.4.2
 	github.com/pquerna/otp v1.4.0
 	github.com/pressly/goose/v3 v3.23.1
