@@ -175,15 +175,42 @@ TLS, and support SSE-S3 requests. The endpoint value is a host with an optional
 port, such as `s3.example.net`; it must not include `https://` or a path. Grant
 only required object operations.
 
+Provision the attachment bucket with least privilege:
+
+1. Create the bucket and block all public access (all four block-public-access
+   settings enabled).
+2. Set object ownership to bucket-owner-enforced so ACLs cannot grant access.
+3. Enable default SSE-S3 encryption; JoeLog also requests SSE-S3 on every
+   `PutObject`, so this is defense in depth rather than a substitute.
+4. Attach a bucket policy that denies any request where
+   `aws:SecureTransport` is `false`.
+5. Create a dedicated runtime identity scoped to only this bucket, with
+   `s3:ListBucket` on the bucket resource (used by the startup health check)
+   and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on the bucket's
+   objects. Do not grant `s3:DeleteBucket`, `s3:PutBucketPolicy`, or any
+   account-wide S3 permission.
+
 JoeLog restricts uploads to MIME-verified PDF, JPEG, and PNG content up to 10 MB
 and verifies SHA-256 integrity on download. It does not malware-scan uploads
 because NFSN does not provide ClamAV utilities. Keep objects private and do not
 represent stored files as antivirus-scanned.
 
-Provision an independent private destination for encrypted logical database
-exports, but do not grant the application access until backup tooling defines
-its least-privilege contract. Configure retention and immutability according to
-the recovery policy.
+Provision a second, independent private bucket (`joelog-db-backups`) for
+encrypted logical database exports. Keep it entirely separate from the
+attachment bucket:
+
+- Use a different bucket name, and prefer a different AWS account or at least a
+  distinct IAM identity with no relationship to the attachment runtime user.
+  No identity is granted access to `joelog-db-backups` yet; it is provisioned
+  ahead of the backup tooling described below.
+- Do not grant the application access until backup tooling defines its
+  least-privilege contract; only a separate backup identity may write to it.
+- Enable versioning and Object Lock (compliance or governance mode, per the
+  recovery policy) so a compromised or buggy backup job cannot silently
+  overwrite or delete prior recovery points.
+- Configure a lifecycle policy for retention and expiration consistent with
+  the recovery policy, and restrict deletes to a break-glass identity that is
+  not used for routine operations.
 
 ### SMTP
 
@@ -254,8 +281,8 @@ MARIADB_MAX_IDLE_CONNECTIONS=4
 MARIADB_CONNECTION_MAX_LIFETIME=30m
 
 OBJECT_STORAGE_DRIVER=s3
-S3_ENDPOINT=s3.example.net
-S3_BUCKET=joeffl-attachments-production
+S3_ENDPOINT=s3.us-east-1.amazonaws.com
+S3_BUCKET=joelog-attachments
 S3_ACCESS_KEY='<access-key>'
 S3_SECRET_KEY='<secret-key>'
 S3_USE_TLS=true
