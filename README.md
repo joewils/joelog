@@ -62,7 +62,7 @@ rejects production configuration that lacks them. Generate each key with
 `openssl rand -base64 32` and do not reuse one key for both purposes. SMTP
 credentials are optional only when the relay does not require authentication.
 
-Production requires verified MariaDB TLS plus `OBJECT_STORAGE_DRIVER=s3`,
+Production requires MariaDB TLS with certificate-chain verification plus `OBJECT_STORAGE_DRIVER=s3`,
 `S3_USE_TLS=true`, `S3_ENDPOINT`, credentials, and a private `S3_BUCKET` for
 attachments. The bucket must exist at startup and support SSE-S3. Attachment
 uploads accept MIME-verified PDF, JPEG, and PNG content up to 10 MB. JoeLog does

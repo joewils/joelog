@@ -300,12 +300,14 @@ func validateMariaDBOptions(options MariaDBOptions) error {
 	}
 	switch options.TLSMode {
 	case "", "disabled":
-	case "verify-full":
+	case "verify-ca", "verify-full":
+	}
+	if options.TLSMode == "verify-full" {
 		if strings.TrimSpace(options.TLSServerName) == "" {
 			return errors.New("MariaDB TLS server name must not be empty in verify-full mode")
 		}
-	default:
-		return errors.New("MariaDB TLS mode must be disabled or verify-full")
+	} else if options.TLSMode != "" && options.TLSMode != "disabled" && options.TLSMode != "verify-ca" {
+		return errors.New("MariaDB TLS mode must be disabled, verify-ca, or verify-full")
 	}
 	return nil
 }
@@ -331,11 +333,30 @@ func buildMariaDBTLSConfig(options MariaDBOptions) (*tls.Config, error) {
 			return nil, errors.New("MariaDB TLS CA file contains no valid certificates")
 		}
 	}
-	return &tls.Config{
+	tlsConfig := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    roots,
 		ServerName: strings.TrimSpace(options.TLSServerName),
-	}, nil
+	}
+	if options.TLSMode == "verify-ca" {
+		tlsConfig.InsecureSkipVerify = true
+		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return errors.New("MariaDB server provided no TLS certificate")
+			}
+			intermediates := x509.NewCertPool()
+			for _, certificate := range state.PeerCertificates[1:] {
+				intermediates.AddCert(certificate)
+			}
+			_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{
+				Roots:         roots,
+				Intermediates: intermediates,
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			})
+			return err
+		}
+	}
+	return tlsConfig, nil
 }
 
 func verifyMariaDBSession(ctx context.Context, db *sql.DB) error {

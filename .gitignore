@@ -1,7 +1,9 @@
 .DS_Store
 .env
+*.env
 bin/
 coverage.out
 node_modules/
 tmp/
 var/
+dist/

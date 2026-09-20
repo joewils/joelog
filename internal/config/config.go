@@ -189,8 +189,8 @@ func Load() (Config, error) {
 	if cfg.MariaDBUsername == "" {
 		return Config{}, fmt.Errorf("MARIADB_USERNAME must not be empty")
 	}
-	if cfg.MariaDBTLSMode != "disabled" && cfg.MariaDBTLSMode != "verify-full" {
-		return Config{}, fmt.Errorf("MARIADB_TLS_MODE must be disabled or verify-full")
+	if cfg.MariaDBTLSMode != "disabled" && cfg.MariaDBTLSMode != "verify-ca" && cfg.MariaDBTLSMode != "verify-full" {
+		return Config{}, fmt.Errorf("MARIADB_TLS_MODE must be disabled, verify-ca, or verify-full")
 	}
 	if cfg.MariaDBServerName == "" {
 		cfg.MariaDBServerName = mariaDBHost
@@ -235,8 +235,8 @@ func Load() (Config, error) {
 		if cfg.MariaDBPassword == "" {
 			return Config{}, fmt.Errorf("MARIADB_PASSWORD is required outside development and test")
 		}
-		if cfg.MariaDBTLSMode != "verify-full" {
-			return Config{}, fmt.Errorf("MARIADB_TLS_MODE must be verify-full outside development and test")
+		if cfg.MariaDBTLSMode != "verify-ca" && cfg.MariaDBTLSMode != "verify-full" {
+			return Config{}, fmt.Errorf("MARIADB_TLS_MODE must be verify-ca or verify-full outside development and test")
 		}
 		if baseURL.Scheme != "https" {
 			return Config{}, fmt.Errorf("PUBLIC_BASE_URL must use HTTPS outside development and test")

@@ -2,8 +2,8 @@
 
 This runbook targets a supervised JoeLog daemon behind a NearlyFreeSpeech.NET
 (NFSN) HTTP proxy, with NFSN MariaDB as the production database. NFSN member
-sites currently run FreeBSD on 64-bit AMD hardware, so release artifacts must
-target `freebsd/amd64`.
+sites currently run FreeBSD on 64-bit AMD hardware, so the application binaries
+must target `freebsd/amd64`.
 
 ## Deployment status
 
@@ -54,7 +54,7 @@ schema. Tenant isolation is enforced by organization-bound repositories plus
 composite database keys. Do not create databases, tables, or table prefixes from
 tenant input.
 
-Run one application release at a time until migration and concurrency tests
+Run one application version at a time until migration and concurrency tests
 explicitly approve another topology. MariaDB supports multiple application
 connections; this restriction prevents mixed-version writes during the initial
 cutover rather than compensating for database file locking.
@@ -64,19 +64,18 @@ cutover rather than compensating for database file locking.
 Use the absolute paths shown for the specific NFSN site:
 
 ```text
-/home/protected/joeffl/
-  releases/            immutable, versioned FreeBSD binaries
-  current -> releases/<release-id>
-  run-joeffl.sh        supervised daemon run script
-  joeffl.env           secrets and runtime configuration
-  exports/             optional encrypted logical-backup staging
+/home/protected/
+   joeffl              public application binary
+   joeffl-admin        administration CLI binary
+   SHA256SUMS          checksums for both binaries
+   run-joeffl.sh       supervised daemon run script
+   joeffl.env          secrets and runtime configuration
 ```
 
-Keep binaries, exports, and secrets outside `public`. MariaDB data does not live
-in the site filesystem. Treat `exports` as temporary staging, not an independent
-backup destination, and remove each export after verified off-site replication.
+Keep binaries and secrets outside `public`. MariaDB data does not live in the
+site filesystem.
 
-## Build the FreeBSD release
+## Build the FreeBSD applications
 
 Build from a clean, tested checkout on a trusted workstation. Generate web
 assets before compilation because they are embedded in the binary. The MariaDB
@@ -90,13 +89,66 @@ CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
   go build -trimpath -ldflags='-s -w' -o dist/joeffl ./cmd/server
 CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
   go build -trimpath -ldflags='-s -w' -o dist/joeffl-admin ./cmd/admin
-shasum -a 256 dist/joeffl dist/joeffl-admin > dist/SHA256SUMS
+(cd dist && shasum -a 256 joeffl joeffl-admin > SHA256SUMS)
 file dist/joeffl dist/joeffl-admin
 ```
 
 Do not use the repository's macOS-specific external-linking flags for the
-FreeBSD release. Record the source revision, migration version, Go dependency
-manifest, and checksums with each release.
+FreeBSD binaries. Record the source revision and migration version associated
+with the build.
+
+## Transfer the applications
+
+Use the SSH hostname, login name, and port shown in the NFSN member interface.
+The files to transfer are:
+
+- `dist/joeffl`
+- `dist/joeffl-admin`
+- `dist/SHA256SUMS`
+
+Templates, CSS, JavaScript, and GeoIP data are embedded in the binaries, so no
+source directories or web assets need to be uploaded. Do not transfer
+`joeffl.env`, credentials, encryption keys, development data, or local object
+storage.
+
+From the repository root on the build machine, upload the files with `scp`:
+
+```sh
+scp -P <ssh-port> \
+  dist/joeffl \
+  dist/joeffl-admin \
+  dist/SHA256SUMS \
+   <ssh-user>@<ssh-host>:/home/protected/
+```
+
+Or use interactive SFTP:
+
+```text
+sftp -P <ssh-port> <ssh-user>@<ssh-host>
+sftp> cd /home/protected
+sftp> put dist/joeffl
+sftp> put dist/joeffl-admin
+sftp> put dist/SHA256SUMS
+sftp> exit
+```
+
+Then connect with SSH and verify the transferred files:
+
+```sh
+ssh -p <ssh-port> <ssh-user>@<ssh-host>
+cd /home/protected
+shasum -a 256 --check SHA256SUMS
+file joeffl joeffl-admin
+chmod 750 joeffl joeffl-admin
+chmod 640 SHA256SUMS
+```
+
+Both checksum lines must report `OK`, and `file` must identify both binaries as
+FreeBSD x86-64 executables. If verification fails, upload all three files again;
+do not edit `SHA256SUMS` on the server.
+
+For an update, stop the NFSN daemon before overwriting the binaries, repeat the
+same transfer and verification commands, and then start the daemon again.
 
 ## Provision MariaDB
 
@@ -113,9 +165,10 @@ Use separate identities when NFSN permits them:
 - A backup identity has only the privileges required for consistent logical
   exports and restore verification.
 
-Require an authenticated encrypted connection and verify the server identity.
-Production configuration requires `MARIADB_TLS_MODE=verify-full`; there is no
-runtime exception for an unverified or plaintext database connection.
+Require an authenticated encrypted connection and verify the certificate chain.
+Use `verify-full` when the server certificate identifies its DNS hostname. NFSN's
+MariaDB certificate has no DNS names, so use `verify-ca` there. Both modes reject
+untrusted certificates; `verify-ca` omits only hostname verification.
 
 Each pooled connection must establish and verify:
 
@@ -151,16 +204,39 @@ Migration review must reject:
 - SQLite syntax such as `STRICT`, `COLLATE NOCASE`, `GLOB`, partial indexes,
   `unixepoch`, `RAISE(ABORT)`, or SQLite `ON CONFLICT` clauses.
 
-Apply migrations once with the migration identity while the application is
-stopped:
+After provisioning the external services and creating `joeffl.env` as described
+below, apply migrations once with the migration identity while the application
+is stopped. The admin CLI reads process environment variables; it does not load
+`joeffl.env` automatically.
 
 ```sh
-/home/protected/joeffl/current/joeffl-admin migrate
+set -a
+. /home/protected/joeffl.env
+set +a
+/home/protected/joeffl-admin migrate
 ```
 
 Do not run multiple migration processes concurrently. Record the before and
 after Goose schema versions. Production application processes verify the
 embedded version and never apply DDL.
+
+If the first migration fails after creating tables, do not rerun it against the
+partial schema. MariaDB implicitly commits DDL, so reset an empty deployment by
+dropping and recreating the database with the NFSN database-owner account:
+
+```sh
+mysqladmin --host=<nfsn-database-host> --user=<database-owner> -p drop <database-name>
+mysqladmin --host=<nfsn-database-host> --user=<database-owner> -p create <database-name>
+mysql --host=<nfsn-database-host> --user=<database-owner> -p \
+   --execute='ALTER DATABASE `<database-name>` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin'
+```
+
+Use the database-owner or a dedicated migration identity with `SELECT`,
+`INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `DROP`, `INDEX`, `REFERENCES`,
+and `TRIGGER` privileges for `joeffl-admin migrate`. The runtime identity's DML
+privileges are intentionally insufficient. Load `joeffl.env`, override
+`MARIADB_USERNAME` and `MARIADB_PASSWORD` with the migration credentials, and
+then rerun the migration. Never use this reset after production data exists.
 
 For the first production deployment there is no data conversion. If test data
 must be retained, build and verify an explicit export/import tool; do not copy
@@ -242,37 +318,31 @@ Store them as `MFA_ENCRYPTION_KEY` and `FORM_4473_ENCRYPTION_KEY`. Preserve both
 in an access-controlled secret manager and the disaster-recovery material. Do
 not reuse or rotate a key without an application-level migration plan.
 
-## Install and configure a release
+## Configure the applications
 
-The NFSN daemon runs as `web`. That identity must be able to traverse release
-directories and read the binary and environment file. Do not make secrets
+The NFSN daemon runs as `web`. That identity must be able to read and execute
+the application binary and read the environment file. Do not make secrets
 world-readable to solve a permissions error.
 
-```sh
-mkdir -p /home/protected/joeffl/releases
-mkdir -p /home/protected/joeffl/exports
-```
-
-Upload the two binaries and `SHA256SUMS` using the SSH/SFTP details from the
-member interface. Put each release in a new directory:
-
-```sh
-cd /home/protected/joeffl/releases/<release-id>
-sha256 joeffl joeffl-admin
-chmod 750 joeffl joeffl-admin
-ln -sfn releases/<release-id> /home/protected/joeffl/current
-```
-
-Compare printed digests with `SHA256SUMS` before activating the release. Keep at
-least the current and previous releases.
-
-Create `/home/protected/joeffl/joeffl.env` as a POSIX shell file and restrict its
+Create `/home/protected/joeffl.env` as a POSIX shell file and restrict its
 permissions. Configure the validated MariaDB connection contract directly:
+
+```sh
+umask 077
+test -e /home/protected/joeffl.env || \
+   install -m 600 /dev/null /home/protected/joeffl.env
+chmod 600 /home/protected/joeffl.env
+```
+
+Edit this file only through the protected shell. Do not place it in `dist`, copy
+it through a public directory, or commit it to source control. Confirm the NFSN
+`web` daemon identity can read it without granting access to other users.
+Populate it with:
 
 ```sh
 APP_ENV=production
 HTTP_ADDRESS=127.0.0.1:<proxy-port>
-PUBLIC_BASE_URL=https://logs.example.com
+PUBLIC_BASE_URL=https://www.joelog.com
 ADMIN_BASE_URL=https://admin.logs.example.com
 ADMIN_MUTATIONS_ENABLED=false
 
@@ -280,9 +350,9 @@ MARIADB_ADDRESS=<nfsn-database-host>:<port>
 MARIADB_DATABASE=<database-name>
 MARIADB_USERNAME=<runtime-user>
 MARIADB_PASSWORD='<database-password>'
-MARIADB_TLS_MODE=verify-full
-MARIADB_TLS_CA_FILE=/home/protected/joeffl/nfsn-mariadb-ca.pem
-MARIADB_TLS_SERVER_NAME=<certificate-hostname>
+MARIADB_TLS_MODE=verify-ca
+MARIADB_TLS_CA_FILE=
+MARIADB_TLS_SERVER_NAME=
 MARIADB_CONNECT_TIMEOUT=5s
 MARIADB_READ_TIMEOUT=15s
 MARIADB_WRITE_TIMEOUT=15s
@@ -312,6 +382,11 @@ GEOIP_ALLOWED_COUNTRIES=US
 GEOIP_TRUSTED_PROXIES=127.0.0.0/8,::1/128
 GEOIP_FAIL_OPEN=true
 ```
+
+Leave `MARIADB_TLS_CA_FILE` empty when the MariaDB certificate chains to a CA in
+the FreeBSD system trust store. If NFSN provides a private CA certificate,
+upload it outside `public` and set this value to its absolute path. In
+`verify-ca` mode, `MARIADB_TLS_SERVER_NAME` is unused.
 
 Choose an unused NFSN proxy port from 1024 through 65535. `PUBLIC_BASE_URL` must
 be the canonical HTTPS origin without a query string or fragment.
@@ -346,7 +421,7 @@ monthly) on a trusted workstation, then rebuild and redeploy:
 sh scripts/update-geoip.sh
 ```
 
-Record the printed SHA-256 checksum with the release. GeoLite2 data includes
+Record the printed SHA-256 checksum with the build. GeoLite2 data includes
 MaxMind attribution requirements; keep the attribution on the public technology
 or security page.
 
@@ -355,12 +430,15 @@ account, verify its email address, and enable MFA. Bootstrap at least two named
 operators from the protected shell using exact emails or UUIDs:
 
 ```sh
-/home/protected/joeffl/current/joeffl-admin \
+set -a
+. /home/protected/joeffl.env
+set +a
+/home/protected/joeffl-admin \
    grant-superuser first.operator@example.com --confirm 'Initial production operator'
-/home/protected/joeffl/current/joeffl-admin \
+/home/protected/joeffl-admin \
    grant-superuser second.operator@example.com --confirm 'Secondary production operator'
-/home/protected/joeffl/current/joeffl-admin list-superusers
-/home/protected/joeffl/current/joeffl-admin verify-platform-audit
+/home/protected/joeffl-admin list-superusers
+/home/protected/joeffl-admin verify-platform-audit
 ```
 
 Privilege changes are CLI-only, require `--confirm` and a bounded reason, revoke
@@ -369,15 +447,15 @@ hash-chained platform audit. The CLI refuses to revoke the last active super
 user. Use `revoke-superuser` immediately during operator offboarding and verify
 the platform audit afterward.
 
-Create `/home/protected/joeffl/run-joeffl.sh`:
+Create `/home/protected/run-joeffl.sh`:
 
 ```sh
 #!/bin/sh
 set -eu
 set -a
-. /home/protected/joeffl/joeffl.env
+. /home/protected/joeffl.env
 set +a
-exec /home/protected/joeffl/current/joeffl
+exec /home/protected/joeffl
 ```
 
 Make it executable by the daemon identity. The final `exec` keeps JoeLog in the
@@ -395,7 +473,7 @@ In the NFSN member interface:
 3. Enable Automatic TLS for the site if it is not already enabled, and wait for
    both aliases to show managed TLS before continuing.
 4. In the **Daemons** box, add a daemon with an alphanumeric tag such as
-   `joeffl`, command line `/home/protected/joeffl/run-joeffl.sh`, and **Run
+   `joeffl`, command line `/home/protected/run-joeffl.sh`, and **Run
    Daemon As** set to `web`. The run script supplies its own working directory.
 5. In the **Proxies** box, add an HTTP proxy with base path `/`, document root
    `/`, and target port equal to the port in `HTTP_ADDRESS`. The port must be
@@ -418,10 +496,10 @@ version differs from the embedded migration. It also checks the attachment S3
 bucket before listening. After startup, verify:
 
 ```sh
-curl --fail --show-error --silent https://logs.example.com/healthz
+curl --fail --show-error --silent https://www.joelog.com/healthz
 curl --head https://admin.logs.example.com/
 curl --head https://admin.logs.example.com/admin/login
-curl --head https://logs.example.com/admin/login
+curl --head https://www.joelog.com/admin/login
 ```
 
 The expected body is `ok`. Health must include a bounded MariaDB ping and trivial
@@ -456,22 +534,26 @@ invariants, and every audit chain before switching traffic.
 Exercise and record recovery at least quarterly. The target is an RPO no greater
 than one hour and an RTO within four hours.
 
-## Deploy and roll back
+## Deploy updates
 
-For each release:
+For each update:
 
 1. Run `make check`, `make mariadb-spike`, and `make accessibility`.
-2. Build both FreeBSD binaries and record revision, checksums, and schema range.
+2. Build both FreeBSD binaries and generate `SHA256SUMS`.
 3. Create and verify a pre-deploy MariaDB backup.
-4. Stop the application when a migration is not mixed-version compatible.
-5. Apply migrations once with the migration identity and verify the schema.
-6. Switch `current`, start the daemon, and complete health and smoke checks.
-7. Verify the first post-deploy backup before completing the rollout.
+4. Stop the NFSN daemon.
+5. Transfer the two binaries and `SHA256SUMS` with the commands above.
+6. Verify both checksums and binary formats on the NFSN host.
+7. Apply migrations once with the migration identity and verify the schema.
+8. Start the daemon and complete the health and smoke checks.
+9. Verify the first post-deploy backup before completing the update.
 
 Prefer expand-and-contract migrations so code can be rolled back without
-restoring data. If the previous binary cannot use the migrated schema, stop the
-daemon and restore the pre-deploy backup into a new database. Never reverse a
-regulated-data migration with unreviewed ad hoc SQL.
+restoring data. To restore an earlier application version, stop the daemon and
+transfer the previously built binaries and matching `SHA256SUMS` using the same
+commands. If those binaries cannot use the migrated schema, restore the
+pre-deploy backup into a new database. Never reverse a regulated-data migration
+with unreviewed ad hoc SQL.
 
 ## Operations checklist
 

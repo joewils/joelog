@@ -76,6 +76,10 @@ func TestLoadRequiresVerifiedMariaDBTLSOutsideDevelopment(t *testing.T) {
 	if _, err := Load(); err == nil {
 		t.Fatal("expected production MariaDB TLS requirement")
 	}
+	t.Setenv("MARIADB_TLS_MODE", "verify-ca")
+	if _, err := Load(); err != nil {
+		t.Fatalf("expected verify-ca to satisfy production MariaDB TLS requirement: %v", err)
+	}
 }
 
 func TestLoadRejectsInvalidForm4473EncryptionKey(t *testing.T) {

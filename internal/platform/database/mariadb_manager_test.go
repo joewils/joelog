@@ -2,8 +2,15 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"strings"
@@ -20,6 +27,55 @@ const (
 	mariaDBSecondOrganizationID = "018f1f70-2e7a-7b24-8b50-bbbbbbbbbbbb"
 	mariaDBInactiveOrganization = "018f1f70-2e7a-7b24-8b50-cccccccccccc"
 )
+
+func TestMariaDBTLSVerifyCAAcceptsCertificateWithoutNames(t *testing.T) {
+	t.Helper()
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate test key: %v", err)
+	}
+	certificateTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "NFSN MariaDB"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	certificateDER, err := x509.CreateCertificate(rand.Reader, certificateTemplate, certificateTemplate, &privateKey.PublicKey, privateKey)
+	if err != nil {
+		t.Fatalf("create test certificate: %v", err)
+	}
+	certificate, err := x509.ParseCertificate(certificateDER)
+	if err != nil {
+		t.Fatalf("parse test certificate: %v", err)
+	}
+	caFile := t.TempDir() + "/mariadb-ca.pem"
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateDER}), 0o600); err != nil {
+		t.Fatalf("write test CA: %v", err)
+	}
+
+	options := MariaDBOptions{TLSMode: "verify-ca", TLSCAFile: caFile}
+	tlsConfig, err := buildMariaDBTLSConfig(options)
+	if err != nil {
+		t.Fatalf("build verify-ca TLS config: %v", err)
+	}
+	if err := tlsConfig.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificate}}); err != nil {
+		t.Fatalf("verify trusted certificate without DNS names: %v", err)
+	}
+
+	options.TLSMode = "verify-full"
+	options.TLSServerName = "joeffl.db"
+	tlsConfig, err = buildMariaDBTLSConfig(options)
+	if err != nil {
+		t.Fatalf("build verify-full TLS config: %v", err)
+	}
+	if _, err := certificate.Verify(x509.VerifyOptions{Roots: tlsConfig.RootCAs, DNSName: tlsConfig.ServerName}); err == nil {
+		t.Fatal("expected verify-full to reject certificate without DNS names")
+	}
+}
 
 func TestMariaDBManager(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("MARIADB_TEST_DSN"))
