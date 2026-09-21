@@ -150,7 +150,7 @@ func newPageData() pageData {
 
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		response.Header().Set("Content-Security-Policy", "default-src 'self'; font-src 'self' https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		response.Header().Set("Content-Security-Policy", "default-src 'self'; font-src 'self' https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; script-src 'self' https://gc.zgo.at; connect-src 'self' https://joelog.goatcounter.com; img-src 'self' data: https://joelog.goatcounter.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		response.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		response.Header().Set("X-Content-Type-Options", "nosniff")
 		response.Header().Set("X-Frame-Options", "DENY")
