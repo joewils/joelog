@@ -1,0 +1,57 @@
+{{define "preview"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="See JoeLog's collection overview, inventory, firearm records, and storage locations.">
+  <title>Product preview | JoeLog</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="flex min-h-screen flex-col bg-claude-bg font-sans text-claude-text antialiased">
+  <header class="border-b border-claude-border">
+    <div class="mx-auto flex min-h-18 max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-3 sm:px-8">
+      <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
+      <nav class="flex items-center gap-4 text-sm font-semibold" aria-label="Account navigation">
+        <a class="text-claude-muted hover:text-claude-text" href="/login">Sign in</a>
+        <a class="rounded border border-claude-accent bg-claude-accent px-4 py-2 text-claude-dark-bg hover:bg-claude-accent-hover hover:text-white" href="/register">Start a collection</a>
+      </nav>
+    </div>
+  </header>
+  <main class="flex-1">
+    <section class="border-b border-claude-border bg-claude-sidebar py-12 sm:py-16">
+      <div class="mx-auto max-w-7xl px-5 sm:px-8">
+        <p class="text-xs font-semibold uppercase text-claude-accent-hover">Inside JoeLog</p>
+        <h1 class="mt-3 font-serif text-4xl font-medium sm:text-5xl">Product preview</h1>
+        <p class="mt-4 max-w-2xl text-base leading-7 text-claude-muted">A look at collection records, from the overview to a firearm's history. Screenshots use fictional demo data.</p>
+      </div>
+    </section>
+    <div class="mx-auto max-w-7xl px-5 sm:px-8">
+      <section class="grid gap-6 border-b border-claude-border py-12 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-10" aria-labelledby="overview-heading">
+        <div><p class="font-mono text-xs text-claude-accent-hover">01 / OVERVIEW</p><h2 id="overview-heading" class="mt-3 font-serif text-3xl">Your collection at a glance</h2><p class="mt-3 text-sm leading-6 text-claude-muted">A quick summary of inventory with direct access to records, contacts, and bound books.</p></div>
+        <picture class="block min-w-0"><source media="(max-width: 639px)" srcset="/static/images/preview/overview-mobile.png"><img class="block h-auto w-full border border-claude-border" src="/static/images/preview/overview-desktop.png" width="1440" height="900" alt="JoeLog collection overview with inventory summary and primary navigation"></picture>
+      </section>
+      <section class="grid gap-6 border-b border-claude-border py-12 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-10" aria-labelledby="inventory-heading">
+        <div><p class="font-mono text-xs text-claude-accent-hover">02 / INVENTORY</p><h2 id="inventory-heading" class="mt-3 font-serif text-3xl">Find the right record</h2><p class="mt-3 text-sm leading-6 text-claude-muted">Search firearms, filter by book and status, and see where each item is recorded.</p></div>
+        <picture class="block min-w-0"><source media="(max-width: 639px)" srcset="/static/images/preview/inventory-mobile.png"><img class="block h-auto w-full border border-claude-border" src="/static/images/preview/inventory-desktop.png" width="1440" height="900" loading="lazy" alt="Inventory list with search filters and firearm records"></picture>
+      </section>
+      <section class="grid gap-6 border-b border-claude-border py-12 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-10" aria-labelledby="record-heading">
+        <div><p class="font-mono text-xs text-claude-accent-hover">03 / RECORD</p><h2 id="record-heading" class="mt-3 font-serif text-3xl">Keep its history together</h2><p class="mt-3 text-sm leading-6 text-claude-muted">Acquisition details, supporting documents, custody, and corrections stay with the firearm.</p></div>
+        <picture class="block min-w-0"><source media="(max-width: 639px)" srcset="/static/images/preview/record-mobile.png"><img class="block h-auto w-full border border-claude-border" src="/static/images/preview/record-desktop.png" width="1440" height="900" loading="lazy" alt="Firearm record with identifying details, documents, and possession history"></picture>
+      </section>
+      <section class="grid gap-6 py-12 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-10" aria-labelledby="locations-heading">
+        <div><p class="font-mono text-xs text-claude-accent-hover">04 / LOCATIONS</p><h2 id="locations-heading" class="mt-3 font-serif text-3xl">Know where things belong</h2><p class="mt-3 text-sm leading-6 text-claude-muted">Organize premises, storage containers, and positions into a useful hierarchy.</p></div>
+        <picture class="block min-w-0"><source media="(max-width: 639px)" srcset="/static/images/preview/locations-mobile.png"><img class="block h-auto w-full border border-claude-border" src="/static/images/preview/locations-desktop.png" width="1440" height="900" loading="lazy" alt="Storage locations with nested premises and containers"></picture>
+      </section>
+    </div>
+    <section class="border-t border-claude-border bg-claude-dark-bg py-12 text-claude-dark-text">
+      <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-6 px-5 sm:px-8"><div><h2 class="font-serif text-3xl text-white">Make room for the full story.</h2><p class="mt-2 text-sm text-claude-dark-muted">Start a private collection of your own.</p></div><a class="rounded border border-claude-accent bg-claude-accent px-5 py-3 font-semibold text-claude-dark-bg hover:bg-claude-accent-hover hover:text-white" href="/register">Start a collection</a></div>
+    </section>
+  </main>
+  {{template "legal-footer" .}}
+</body>
+</html>
+{{end}}

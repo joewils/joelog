@@ -86,6 +86,7 @@ func NewServer(dependencies Dependencies) http.Handler {
 	mux.HandleFunc("GET /terms", staticPage("terms"))
 	mux.HandleFunc("GET /security", staticPage("security"))
 	mux.HandleFunc("GET /technology", staticPage("technology"))
+	mux.HandleFunc("GET /preview", staticPage("preview"))
 	mux.HandleFunc("GET /", func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/" {
 			http.NotFound(response, request)

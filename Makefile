@@ -1,4 +1,4 @@
-.PHONY: accessibility assets build check dev lint mariadb-spike mariadb-test security setup test
+.PHONY: accessibility assets build check dev lint mariadb-spike mariadb-test preview-capture security setup test
 
 GO_LINK_FLAGS :=
 CODE_SIGN := true
@@ -44,5 +44,8 @@ security:
 
 accessibility: build
 	sh scripts/mariadb-spike.sh -- npm run test:a11y
+
+preview-capture: build
+	sh scripts/mariadb-spike.sh -- sh scripts/capture-preview-local.sh
 
 check: assets lint test

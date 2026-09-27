@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 
-const pages = [
+const pages = process.env.A11Y_PAGES?.split(",") ?? [
   "/",
+  "/preview",
   "/login",
   "/register",
   "/forgot-password",
@@ -44,12 +45,25 @@ try {
   const page = await browserContext.newPage();
   const failures = [];
   for (const path of pages) {
-    await page.goto(baseURL + path, { waitUntil: "networkidle" });
-    const results = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-      .analyze();
-    for (const violation of results.violations) {
-      failures.push(`${path}: ${violation.id} (${violation.impact}) ${violation.help}`);
+    const viewports = path === "/preview" ? [{ width: 1440, height: 900 }, { width: 390, height: 844 }] : [{ width: 1280, height: 720 }];
+    for (const viewport of viewports) {
+      await page.setViewportSize(viewport);
+      await page.goto(baseURL + path, { waitUntil: "networkidle" });
+      if (path === "/preview") {
+        for (const image of await page.locator("main picture img").all()) {
+          await image.scrollIntoViewIfNeeded();
+          await image.evaluate((element) => element.decode());
+        }
+        if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) {
+          failures.push(`${path} at ${viewport.width}px: horizontal page overflow`);
+        }
+      }
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      for (const violation of results.violations) {
+        failures.push(`${path} at ${viewport.width}px: ${violation.id} (${violation.impact}) ${violation.help}: ${violation.nodes.map((node) => node.target.join(" ")).join(", ")}`);
+      }
     }
   }
   if (failures.length > 0) {

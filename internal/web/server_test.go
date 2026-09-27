@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"html"
+	"image/png"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -41,9 +43,51 @@ func TestWelcomePage(t *testing.T) {
 			t.Fatalf("expected welcome page to contain %q", content)
 		}
 	}
+	if !strings.Contains(response.Body.String(), `href="/preview"`) {
+		t.Error("expected a link to the product preview")
+	}
 	for _, href := range []string{`href="/privacy"`, `href="/terms"`, `href="/security"`, `href="/technology"`} {
 		if count := strings.Count(response.Body.String(), href); count != 1 {
 			t.Errorf("expected welcome page to contain %s once, got %d", href, count)
+		}
+	}
+}
+
+func TestPreviewPage(t *testing.T) {
+	response := httptest.NewRecorder()
+	testServer(nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/preview", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected preview page, got %d", response.Code)
+	}
+	for _, content := range []string{"Product preview", "fictional demo data", "overview", "inventory", "record", "locations"} {
+		if !strings.Contains(response.Body.String(), content) {
+			t.Errorf("preview page missing %q", content)
+		}
+	}
+	for _, screen := range []string{"overview", "inventory", "record", "locations"} {
+		for _, device := range []string{"desktop", "mobile"} {
+			asset := "/static/images/preview/" + screen + "-" + device + ".png"
+			if !strings.Contains(response.Body.String(), asset) {
+				t.Errorf("preview page missing %s", asset)
+			}
+			imageResponse := httptest.NewRecorder()
+			testServer(nil).ServeHTTP(imageResponse, httptest.NewRequest(http.MethodGet, asset, nil))
+			if imageResponse.Code != http.StatusOK {
+				t.Errorf("preview image %s returned %d", asset, imageResponse.Code)
+				continue
+			}
+			config, err := png.DecodeConfig(bytes.NewReader(imageResponse.Body.Bytes()))
+			if err != nil {
+				t.Errorf("decode preview image %s: %v", asset, err)
+				continue
+			}
+			width, height := 1440, 900
+			if device == "mobile" {
+				width, height = 390, 844
+			}
+			if config.Width != width || config.Height != height {
+				t.Errorf("preview image %s: expected %dx%d, got %dx%d", asset, width, height, config.Width, config.Height)
+			}
 		}
 	}
 }
