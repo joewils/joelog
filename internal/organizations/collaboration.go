@@ -407,14 +407,15 @@ func (service *CollaborationService) Team(ctx context.Context, actorUserID, orga
 	if err := tx.QueryRowContext(ctx, `SELECT display_name FROM organizations WHERE id = ? AND status = 'active'`, organizationID).Scan(&team.OrganizationName); err != nil {
 		return Team{}, fmt.Errorf("load team organization: %w", err)
 	}
+	// Demo auto-shared members are hidden from everyone but themselves.
 	members, err := tx.QueryContext(ctx, `
 		SELECT u.id, u.email, u.display_name, m.role
 		FROM memberships m
 		JOIN users u ON u.id = m.user_id
-		WHERE m.organization_id = ?
+		WHERE m.organization_id = ? AND (m.auto_shared = 0 OR m.user_id = ?)
 		ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'collaborator' THEN 2 ELSE 3 END,
 		         u.display_name COLLATE utf8mb4_unicode_ci
-	`, organizationID)
+	`, organizationID, actorUserID)
 	if err != nil {
 		return Team{}, fmt.Errorf("list team members: %w", err)
 	}

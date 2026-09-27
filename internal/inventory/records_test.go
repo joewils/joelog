@@ -151,7 +151,7 @@ func TestConcurrentAcquisitionsAllocateUniqueRecordNumbers(t *testing.T) {
 	}
 }
 
-func TestStarterLifetimeFirearmLimit(t *testing.T) {
+func TestStarterLifetimeFirearmLimitDisabledDuringBeta(t *testing.T) {
 	manager := inventoryTestManager(t)
 	store := provisionInventoryTenant(t, manager, firstOrganizationID, "starter-limit")
 	defer store.Close()
@@ -161,22 +161,19 @@ func TestStarterLifetimeFirearmLimit(t *testing.T) {
 		t.Fatalf("set Starter usage: %v", err)
 	}
 
-	_, err := service.Acquire(context.Background(), AcquisitionInput{
+	record, err := service.Acquire(context.Background(), AcquisitionInput{
 		BookID: book.ID, SerialNumber: "LIMIT-26", Manufacturer: "Maker", Model: "Model",
 		Caliber: "9mm", FirearmType: "Pistol", AcquisitionDate: "2026-08-28", AcquisitionContactID: contact.ID,
 	})
-	if !errors.Is(err, ErrLifetimeLimit) {
-		t.Fatalf("acquire above Starter lifetime limit: %v", err)
+	if err != nil {
+		t.Fatalf("acquire beyond the disabled Starter limit: %v", err)
 	}
-	var recordCount, nextRecordNumber int
+	var recordCount int
 	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM firearm_records WHERE organization_id = ?`, firstOrganizationID).Scan(&recordCount); err != nil {
-		t.Fatalf("count records after denial: %v", err)
+		t.Fatalf("count records after acquisition: %v", err)
 	}
-	if err := store.DB().QueryRow(`SELECT next_record_number FROM book_sequences WHERE organization_id = ? AND book_id = ?`, firstOrganizationID, book.ID).Scan(&nextRecordNumber); err != nil {
-		t.Fatalf("load sequence after denial: %v", err)
-	}
-	if recordCount != 0 || nextRecordNumber != 1 {
-		t.Fatalf("denied acquisition changed records=%d next_record_number=%d", recordCount, nextRecordNumber)
+	if recordCount != 1 || record.RecordNumber != 1 {
+		t.Fatalf("expected the beta acquisition to succeed, records=%d record=%#v", recordCount, record)
 	}
 }
 
@@ -196,7 +193,7 @@ func TestUsageReconciliationDetectsDrift(t *testing.T) {
 	}
 }
 
-func TestConcurrentStarterAcquisitionsCannotExceedLifetimeLimit(t *testing.T) {
+func TestConcurrentStarterAcquisitionsAllowedDuringBeta(t *testing.T) {
 	manager := inventoryTestManager(t)
 	store := provisionInventoryTenant(t, manager, firstOrganizationID, "concurrent-starter-limit")
 	defer store.Close()
@@ -226,23 +223,19 @@ func TestConcurrentStarterAcquisitionsCannotExceedLifetimeLimit(t *testing.T) {
 	workers.Wait()
 	close(results)
 
-	var succeeded, limited int
+	var succeeded int
 	for err := range results {
-		switch {
-		case err == nil:
-			succeeded++
-		case errors.Is(err, ErrLifetimeLimit):
-			limited++
-		default:
+		if err != nil {
 			t.Fatalf("unexpected concurrent acquisition error: %v", err)
 		}
+		succeeded++
 	}
-	if succeeded != 1 || limited != 1 {
-		t.Fatalf("concurrent Starter acquisitions succeeded=%d limited=%d", succeeded, limited)
+	if succeeded != 2 {
+		t.Fatalf("concurrent Starter acquisitions succeeded=%d, want 2", succeeded)
 	}
 	var lifetimeCount int64
-	if err := store.DB().QueryRow(`SELECT lifetime_firearm_count FROM organization_usage WHERE organization_id = ?`, firstOrganizationID).Scan(&lifetimeCount); err != nil || lifetimeCount != 25 {
-		t.Fatalf("lifetime count=%d error=%v, want 25", lifetimeCount, err)
+	if err := store.DB().QueryRow(`SELECT lifetime_firearm_count FROM organization_usage WHERE organization_id = ?`, firstOrganizationID).Scan(&lifetimeCount); err != nil || lifetimeCount != 26 {
+		t.Fatalf("lifetime count=%d error=%v, want 26", lifetimeCount, err)
 	}
 }
 

@@ -12,7 +12,9 @@ import (
 	"github.com/joewils/joeffl/internal/administration"
 	"github.com/joewils/joeffl/internal/auditlog"
 	"github.com/joewils/joeffl/internal/config"
+	"github.com/joewils/joeffl/internal/demo"
 	"github.com/joewils/joeffl/internal/development"
+	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/platform/database"
 	"github.com/joewils/joeffl/internal/platform/storage"
@@ -54,6 +56,46 @@ func run(ctx context.Context, arguments []string) error {
 			Objects:     objectStore,
 			Form4473Key: cfg.Form4473Key,
 		})
+		if err != nil {
+			return err
+		}
+		return writeJSON(result)
+	case "seed-demo", "reset-demo":
+		if len(arguments) != 1 {
+			return usageError()
+		}
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		if !cfg.DemoSiteEnabled {
+			return errors.New(arguments[0] + " requires DEMO_SITE_ENABLED=true")
+		}
+		manager, err := openManagerWithConfig(ctx, cfg, false)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		auth, err := identity.NewAuthService(manager.Control(), cfg.MFAEncryptionKey)
+		if err != nil {
+			return err
+		}
+		objectStore, err := openObjectStore(cfg)
+		if err != nil {
+			return err
+		}
+		service, err := demo.NewService(manager, auth, demo.Options{
+			OwnerEmail: cfg.DemoOwnerEmail, OwnerPassword: cfg.DemoOwnerPassword, Objects: objectStore,
+		})
+		if err != nil {
+			return err
+		}
+		var result demo.Result
+		if arguments[0] == "seed-demo" {
+			result, err = service.Seed(ctx)
+		} else {
+			result, err = service.Reset(ctx, true)
+		}
 		if err != nil {
 			return err
 		}
@@ -203,6 +245,24 @@ func openManagerWithConfig(ctx context.Context, cfg config.Config, migrate bool)
 	return manager, err
 }
 
+func openObjectStore(cfg config.Config) (documents.ObjectStore, error) {
+	if cfg.ObjectDriver != "s3" {
+		store, err := storage.NewLocalStore(cfg.ObjectStorageDir)
+		if err != nil {
+			return nil, err
+		}
+		return store, nil
+	}
+	store, err := storage.NewS3Store(storage.S3Options{
+		Endpoint: cfg.S3Endpoint, Bucket: cfg.S3Bucket, AccessKey: cfg.S3AccessKey,
+		SecretKey: cfg.S3SecretKey, Secure: cfg.S3Secure,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
 func writeJSON(value any) error {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
@@ -210,5 +270,5 @@ func writeJSON(value any) error {
 }
 
 func usageError() error {
-	return errors.New("usage: joeffl-admin migrate | seed-development | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason>")
+	return errors.New("usage: joeffl-admin migrate | seed-development | seed-demo | reset-demo | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason>")
 }

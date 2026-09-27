@@ -7,7 +7,7 @@ import (
 
 func TestPlanEntitlements(t *testing.T) {
 	starter := ForPlan(PlanStarter)
-	if starter.LifetimeFirearmLimit != 25 || starter.CanUploadDocuments || starter.CanCollaborate {
+	if starter.LifetimeFirearmLimit != 0 || starter.CanUploadDocuments || starter.CanCollaborate {
 		t.Fatalf("unexpected Starter entitlements: %#v", starter)
 	}
 	collector := ForPlan(PlanCollector)

@@ -9,7 +9,8 @@ const (
 	PlanCollector     Plan = "collector"
 	PlanCollectorPlus Plan = "collector_plus"
 
-	StarterLifetimeFirearmLimit int64 = 25
+	// Disabled for beta (0 means unlimited); restore to 25 before general availability.
+	StarterLifetimeFirearmLimit int64 = 0
 	CollectorDocumentBytes      int64 = 250 << 20
 	CollectorPlusDocumentBytes  int64 = 10 << 30
 )

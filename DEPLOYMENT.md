@@ -461,6 +461,35 @@ exec /home/protected/joeffl
 Make it executable by the daemon identity. The final `exec` keeps JoeLog in the
 foreground and delivers termination signals directly for graceful shutdown.
 
+## Demo site (optional)
+
+A demo deployment seeds a Collector Plus owner with fictional "Personal" and
+"Family" collections and shares both, as a hidden collaborator, with every
+account registered afterward. Enable it only on a dedicated demo deployment:
+
+```sh
+DEMO_SITE_ENABLED=true
+DEMO_OWNER_EMAIL=aubergine@joelog.com
+DEMO_OWNER_PASSWORD='<long-random-password>'
+```
+
+After `migrate`, seed once from the protected shell:
+
+```sh
+/home/protected/joeffl-admin seed-demo
+```
+
+Reset the demo manually when needed:
+
+```sh
+/home/protected/joeffl-admin reset-demo
+```
+
+A reset builds fresh collections, moves shared members to them, and suspends
+the previous pair. Immutable history is never deleted, so retired demo
+collections accumulate as suspended organizations. Automatic resets on site
+access are currently disabled.
+
 ## Configure NFSN
 
 In the NFSN member interface:

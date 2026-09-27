@@ -42,6 +42,10 @@ type MessageSender interface {
 	Send(context.Context, string, string, string) error
 }
 
+type DemoSharer interface {
+	ShareWithNewUser(context.Context, string) error
+}
+
 type Dependencies struct {
 	HealthChecker   HealthChecker
 	Logger          *slog.Logger
@@ -55,6 +59,7 @@ type Dependencies struct {
 	Form4473Key     []byte
 	ExposeDevTokens bool
 	SecureCookies   bool
+	DemoSharer      DemoSharer
 }
 
 func NewServer(dependencies Dependencies) http.Handler {

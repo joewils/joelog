@@ -36,6 +36,7 @@ type authHandlers struct {
 	csrf            csrfProtection
 	logger          *slog.Logger
 	secureCookies   bool
+	demoSharer      DemoSharer
 }
 
 type authPageData struct {
@@ -44,6 +45,7 @@ type authPageData struct {
 	Error       string
 	Email       string
 	DisplayName string
+	DemoSite    bool
 }
 
 type organizationPageData struct {
@@ -69,6 +71,7 @@ func newAuthHandlers(templates *template.Template, dependencies Dependencies) *a
 		csrf:            csrfProtection{secureCookies: dependencies.SecureCookies},
 		logger:          dependencies.Logger,
 		secureCookies:   dependencies.SecureCookies,
+		demoSharer:      dependencies.DemoSharer,
 	}
 }
 
@@ -93,7 +96,7 @@ func (handlers *authHandlers) showRegister(response http.ResponseWriter, request
 		http.Error(response, "create form token", http.StatusInternalServerError)
 		return
 	}
-	handlers.render(response, http.StatusOK, "register", authPageData{Title: "Create account", CSRFToken: token})
+	handlers.render(response, http.StatusOK, "register", authPageData{Title: "Create account", CSRFToken: token, DemoSite: handlers.demoSharer != nil})
 }
 
 func (handlers *authHandlers) registerUser(response http.ResponseWriter, request *http.Request) {
@@ -110,6 +113,11 @@ func (handlers *authHandlers) registerUser(response http.ResponseWriter, request
 	if err != nil {
 		handlers.renderAuthError(response, request, "register", "Create account", err)
 		return
+	}
+	if handlers.demoSharer != nil {
+		if err := handlers.demoSharer.ShareWithNewUser(request.Context(), user.ID); err != nil {
+			handlers.logger.Error("share demo collections", "request_id", RequestID(request.Context()), "error", err)
+		}
 	}
 	if err := handlers.startSession(response, request, user.ID); err != nil {
 		handlers.logger.Error("start registration session", "request_id", RequestID(request.Context()), "error", err)
@@ -413,6 +421,7 @@ func (handlers *authHandlers) renderAuthError(response http.ResponseWriter, requ
 		Error:       err.Error(),
 		Email:       request.PostFormValue("email"),
 		DisplayName: request.PostFormValue("display_name"),
+		DemoSite:    handlers.demoSharer != nil && templateName == "register",
 	})
 }
 

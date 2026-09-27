@@ -28,10 +28,16 @@ func (handlers *authHandlers) requireTenant(next http.Handler) http.Handler {
 		if organizationID != "" {
 			organization, err = handlers.organizations.ForUser(request.Context(), user.ID, organizationID)
 			if errors.Is(err, organizations.ErrForbidden) {
-				http.Error(response, "forbidden", http.StatusForbidden)
-				return
+				retired, retiredErr := handlers.organizations.HasRetiredMembership(request.Context(), user.ID, organizationID)
+				if retiredErr != nil || !retired || (request.Method != http.MethodGet && request.Method != http.MethodHead) {
+					http.Error(response, "forbidden", http.StatusForbidden)
+					return
+				}
+				// A retired selection (for example a replaced demo collection) falls back on safe reads only.
+				organizationID, err = "", nil
 			}
-		} else {
+		}
+		if organizationID == "" {
 			userOrganizations, listErr := handlers.organizations.ListForUser(request.Context(), user.ID)
 			if listErr != nil {
 				err = listErr

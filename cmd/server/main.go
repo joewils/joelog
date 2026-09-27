@@ -13,6 +13,7 @@ import (
 	"github.com/joewils/joeffl/internal/administration"
 	"github.com/joewils/joeffl/internal/adminweb"
 	"github.com/joewils/joeffl/internal/config"
+	"github.com/joewils/joeffl/internal/demo"
 	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
@@ -87,6 +88,19 @@ func main() {
 		}
 	}
 
+	var demoSharer web.DemoSharer
+	if cfg.DemoSiteEnabled {
+		demoService, err := demo.NewService(databaseManager, authService, demo.Options{
+			OwnerEmail: cfg.DemoOwnerEmail, OwnerPassword: cfg.DemoOwnerPassword,
+			Objects: objectStore, Logger: logger,
+		})
+		if err != nil {
+			logger.Error("create demo service", "error", err)
+			os.Exit(1)
+		}
+		demoSharer = demoService
+	}
+
 	publicHandler := web.NewServer(web.Dependencies{
 		HealthChecker:   databaseManager,
 		Logger:          logger,
@@ -100,6 +114,7 @@ func main() {
 		Form4473Key:     cfg.Form4473Key,
 		ExposeDevTokens: cfg.ExposeDevTokens,
 		SecureCookies:   cfg.SecureCookies,
+		DemoSharer:      demoSharer,
 	})
 	var rootHandler http.Handler = publicHandler
 	if cfg.AdminHost != "" {

@@ -182,46 +182,52 @@
         </div>
 
         <div class="mt-12 grid gap-5 lg:grid-cols-3">
-          <article class="flex min-h-[34rem] flex-col rounded border border-claude-border bg-claude-sidebar p-7">
+          <article class="flex min-h-[34rem] flex-col rounded border-2 border-claude-accent-hover bg-claude-sidebar p-7">
             <div>
-              <p class="text-xs font-semibold uppercase text-claude-muted">Starter</p>
+              <div class="flex items-center justify-between gap-4">
+                <p class="text-xs font-semibold uppercase text-claude-accent-hover">Starter</p>
+                <p class="font-mono text-xs text-claude-accent-hover">Recommended</p>
+              </div>
               <p class="mt-5 font-serif text-5xl">$0</p>
               <p class="mt-2 text-sm text-claude-muted">Per year</p>
               <p class="mt-6 border-t border-claude-border pt-6 text-sm leading-6 text-claude-muted">A private, structured inventory for a focused collection.</p>
             </div>
             <ul class="mt-7 space-y-4 text-sm" aria-label="Starter features">
-              <li class="border-l-2 border-claude-border pl-3">Up to 25 firearm records</li>
-              <li class="border-l-2 border-claude-border pl-3">Structured acquisition details</li>
-              <li class="border-l-2 border-claude-border pl-3">Search and basic inventory</li>
-              <li class="border-l-2 border-claude-border pl-3">CSV export</li>
-              <li class="border-l-2 border-claude-border pl-3 text-claude-muted">No document or media storage</li>
+              <li class="border-l-2 border-claude-accent pl-3">Unlimited firearm records during beta</li>
+              <li class="border-l-2 border-claude-accent pl-3">Structured acquisition details</li>
+              <li class="border-l-2 border-claude-accent pl-3">Search and basic inventory</li>
+              <li class="border-l-2 border-claude-accent pl-3">CSV export</li>
+              <li class="border-l-2 border-claude-accent pl-3 text-claude-muted">No document or media storage</li>
             </ul>
-            <a class="mt-auto block rounded border border-claude-border px-5 py-3 text-center font-semibold hover:border-claude-text" href="/register">Start free</a>
+            <a class="mt-auto block rounded border border-claude-accent bg-claude-accent px-5 py-3 text-center font-semibold text-claude-dark-bg hover:border-claude-accent-hover hover:bg-claude-accent-hover hover:text-white" href="/register">Start free</a>
           </article>
 
-          <article class="flex min-h-[34rem] flex-col rounded border-2 border-claude-accent-hover bg-claude-sidebar p-7">
+          <article class="flex min-h-[34rem] flex-col rounded border border-claude-border bg-claude-sidebar p-7 opacity-75">
             <div>
               <div class="flex items-center justify-between gap-4">
-                <p class="text-xs font-semibold uppercase text-claude-accent-hover">Collector</p>
-                <p class="font-mono text-xs text-claude-accent-hover">Recommended</p>
+                <p class="text-xs font-semibold uppercase text-claude-muted">Collector</p>
+                <p class="font-mono text-xs text-claude-muted">Coming soon</p>
               </div>
               <p class="mt-5 font-serif text-5xl">$24</p>
               <p class="mt-2 text-sm text-claude-muted">Per year</p>
               <p class="mt-6 border-t border-claude-border pt-6 text-sm leading-6 text-claude-muted">Complete inventory and insurance-ready documentation for serious collectors.</p>
             </div>
             <ul class="mt-7 space-y-4 text-sm" aria-label="Collector features">
-              <li class="border-l-2 border-claude-accent pl-3">Unlimited firearm records</li>
-              <li class="border-l-2 border-claude-accent pl-3">250 MB document and media storage</li>
-              <li class="border-l-2 border-claude-accent pl-3">Photographs and supporting evidence</li>
-              <li class="border-l-2 border-claude-accent pl-3">Insurance and PDF reports</li>
-              <li class="border-l-2 border-claude-accent pl-3">Everything in Starter</li>
+              <li class="border-l-2 border-claude-border pl-3">Unlimited firearm records</li>
+              <li class="border-l-2 border-claude-border pl-3">250 MB document and media storage</li>
+              <li class="border-l-2 border-claude-border pl-3">Photographs and supporting evidence</li>
+              <li class="border-l-2 border-claude-border pl-3">Insurance and PDF reports</li>
+              <li class="border-l-2 border-claude-border pl-3">Everything in Starter</li>
             </ul>
-            <a class="mt-auto block rounded border border-claude-accent bg-claude-accent px-5 py-3 text-center font-semibold text-claude-dark-bg hover:border-claude-accent-hover hover:bg-claude-accent-hover hover:text-white" href="/register">Choose Collector</a>
+            <p class="mt-auto block rounded border border-claude-border px-5 py-3 text-center font-semibold text-claude-muted" aria-disabled="true">Coming soon</p>
           </article>
 
-          <article class="flex min-h-[34rem] flex-col rounded border border-claude-border bg-claude-sidebar p-7">
+          <article class="flex min-h-[34rem] flex-col rounded border border-claude-border bg-claude-sidebar p-7 opacity-75">
             <div>
-              <p class="text-xs font-semibold uppercase text-claude-muted">Collector+</p>
+              <div class="flex items-center justify-between gap-4">
+                <p class="text-xs font-semibold uppercase text-claude-muted">Collector+</p>
+                <p class="font-mono text-xs text-claude-muted">Coming soon</p>
+              </div>
               <p class="mt-5 font-serif text-5xl">$108</p>
               <p class="mt-2 text-sm text-claude-muted">Per year</p>
               <p class="mt-6 border-t border-claude-border pt-6 text-sm leading-6 text-claude-muted">Richer records and trusted collaboration for collections managed across generations.</p>
@@ -233,11 +239,11 @@
               <li class="border-l-2 border-claude-border pl-3">Estate continuity and audit history</li>
               <li class="border-l-2 border-claude-border pl-3">Everything in Collector</li>
             </ul>
-            <a class="mt-auto block rounded border border-claude-border px-5 py-3 text-center font-semibold hover:border-claude-text" href="/register">Choose Collector+</a>
+            <p class="mt-auto block rounded border border-claude-border px-5 py-3 text-center font-semibold text-claude-muted" aria-disabled="true">Coming soon</p>
           </article>
         </div>
 
-        <p class="mt-7 text-sm text-claude-muted">Plans are for personal collection management. Regulated FFL recordkeeping will be priced separately after compliance validation.</p>
+        <p class="mt-7 text-sm text-claude-muted">Starter is free during beta with no firearm record limit. Collector and Collector+ are coming soon. Regulated FFL recordkeeping will be priced separately after compliance validation.</p>
       </div>
     </section>
 

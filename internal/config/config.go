@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -51,6 +52,9 @@ type Config struct {
 	GeoIPAllowedCountries []string
 	GeoIPTrustedProxies   []*net.IPNet
 	GeoIPFailOpen         bool
+	DemoSiteEnabled       bool
+	DemoOwnerEmail        string
+	DemoOwnerPassword     string
 }
 
 func Load() (Config, error) {
@@ -135,6 +139,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	demoSiteEnabled, err := strconv.ParseBool(envOrDefault("DEMO_SITE_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse DEMO_SITE_ENABLED: %w", err)
+	}
 
 	cfg := Config{
 		Environment:           environment,
@@ -174,6 +182,9 @@ func Load() (Config, error) {
 		GeoIPAllowedCountries: geoIPAllowedCountries,
 		GeoIPTrustedProxies:   geoIPTrustedProxies,
 		GeoIPFailOpen:         geoIPFailOpen,
+		DemoSiteEnabled:       demoSiteEnabled,
+		DemoOwnerEmail:        strings.ToLower(strings.TrimSpace(envOrDefault("DEMO_OWNER_EMAIL", "aubergine@joelog.com"))),
+		DemoOwnerPassword:     os.Getenv("DEMO_OWNER_PASSWORD"),
 	}
 
 	if cfg.HTTPAddress == "" {
@@ -230,6 +241,14 @@ func Load() (Config, error) {
 		}
 	} else if cfg.AdminMutations {
 		return Config{}, fmt.Errorf("ADMIN_BASE_URL is required when ADMIN_MUTATIONS_ENABLED is true")
+	}
+	if cfg.DemoSiteEnabled {
+		if address, err := mail.ParseAddress(cfg.DemoOwnerEmail); err != nil || address.Address != cfg.DemoOwnerEmail {
+			return Config{}, fmt.Errorf("DEMO_OWNER_EMAIL must be a plain email address")
+		}
+		if cfg.DemoOwnerPassword == "" {
+			return Config{}, fmt.Errorf("DEMO_OWNER_PASSWORD is required when DEMO_SITE_ENABLED is true")
+		}
 	}
 	if environment != "development" && environment != "test" {
 		if cfg.MariaDBPassword == "" {

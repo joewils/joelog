@@ -209,6 +209,28 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 	return organization, nil
 }
 
+// HasRetiredMembership reports whether the user belongs to the organization
+// but it has been suspended.
+func (service *Service) HasRetiredMembership(ctx context.Context, userID, organizationID string) (bool, error) {
+	if err := validateUserID(userID); err != nil {
+		return false, err
+	}
+	if err := validateOrganizationID(organizationID); err != nil {
+		return false, nil
+	}
+	var retired int
+	if err := service.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM memberships m
+			JOIN organizations o ON o.id = m.organization_id
+			WHERE m.organization_id = ? AND m.user_id = ? AND o.status = 'suspended'
+		)
+	`, organizationID, userID).Scan(&retired); err != nil {
+		return false, fmt.Errorf("check retired membership: %w", err)
+	}
+	return retired == 1, nil
+}
+
 func (service *Service) setStatus(ctx context.Context, organizationID, status string) error {
 	result, err := service.db.ExecContext(ctx, `
 		UPDATE organizations

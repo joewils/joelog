@@ -28,6 +28,35 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadDemoSiteSettings(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load default configuration: %v", err)
+	}
+	if cfg.DemoSiteEnabled || cfg.DemoOwnerEmail != "aubergine@joelog.com" {
+		t.Fatalf("unexpected demo defaults: enabled=%t email=%q", cfg.DemoSiteEnabled, cfg.DemoOwnerEmail)
+	}
+
+	t.Setenv("DEMO_SITE_ENABLED", "true")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected enabled demo without a password to be rejected")
+	}
+	t.Setenv("DEMO_OWNER_PASSWORD", "a long demo password")
+	t.Setenv("DEMO_OWNER_EMAIL", "Not An Email")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid demo owner email to be rejected")
+	}
+	t.Setenv("DEMO_OWNER_EMAIL", " Owner@Example.com ")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("load demo configuration: %v", err)
+	}
+	if !cfg.DemoSiteEnabled || cfg.DemoOwnerEmail != "owner@example.com" || cfg.DemoOwnerPassword != "a long demo password" {
+		t.Fatalf("unexpected demo configuration: enabled=%t email=%q", cfg.DemoSiteEnabled, cfg.DemoOwnerEmail)
+	}
+}
+
 func TestLoadUsesMariaDBSettings(t *testing.T) {
 	t.Setenv("APP_ENV", "test")
 	t.Setenv("MARIADB_ADDRESS", "database.example.com:3307")
