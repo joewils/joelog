@@ -12,6 +12,7 @@ type teamPageData struct {
 	Team           organizations.Team
 	CSRFToken      string
 	Error          string
+	Notice         string
 	InviteURL      string
 	CanCollaborate bool
 }
@@ -32,7 +33,7 @@ func (handlers *authHandlers) registerCollaboration(mux *http.ServeMux) {
 }
 
 func (handlers *authHandlers) showTeam(response http.ResponseWriter, request *http.Request) {
-	handlers.renderTeam(response, request, http.StatusOK, "", "")
+	handlers.renderTeam(response, request, http.StatusOK, "", "", "")
 }
 
 func (handlers *authHandlers) inviteMember(response http.ResponseWriter, request *http.Request) {
@@ -49,10 +50,25 @@ func (handlers *authHandlers) inviteMember(response http.ResponseWriter, request
 		Role:           organizations.Role(request.PostFormValue("role")),
 	})
 	if err != nil {
-		handlers.renderTeam(response, request, collaborationErrorStatus(err), err.Error(), "")
+		handlers.renderTeam(response, request, collaborationErrorStatus(err), err.Error(), "", "")
 		return
 	}
-	handlers.renderTeam(response, request, http.StatusCreated, "", "/invitations/"+invitation.Token)
+	if handlers.mailer != nil {
+		body := "You have been invited to a JoeLog firearm collection.\n\nOpen this link to accept the invitation:\n\n" + handlers.publicBaseURL + "/invitations/" + invitation.Token
+		if err := handlers.mailer.Send(request.Context(), invitation.Email, "You have been invited to a JoeLog collection", body); err != nil {
+			handlers.logger.Error("deliver invitation", "request_id", RequestID(request.Context()), "error", err)
+			handlers.renderTeam(response, request, http.StatusInternalServerError, "The invitation was created but the email could not be delivered.", "", "")
+			return
+		}
+	} else if !handlers.exposeDevTokens {
+		handlers.renderTeam(response, request, http.StatusInternalServerError, "Email delivery is unavailable.", "", "")
+		return
+	}
+	developmentURL := ""
+	if handlers.exposeDevTokens {
+		developmentURL = "/invitations/" + invitation.Token
+	}
+	handlers.renderTeam(response, request, http.StatusCreated, "", "Invitation sent to "+invitation.Email+".", developmentURL)
 }
 
 func (handlers *authHandlers) revokeInvitation(response http.ResponseWriter, request *http.Request) {
@@ -64,7 +80,7 @@ func (handlers *authHandlers) revokeInvitation(response http.ResponseWriter, req
 	organizationID := request.PathValue("organizationID")
 	err := handlers.collaboration.RevokeInvitation(request.Context(), user.ID, organizationID, request.PathValue("invitationID"))
 	if err != nil {
-		handlers.renderTeam(response, request, collaborationErrorStatus(err), err.Error(), "")
+		handlers.renderTeam(response, request, collaborationErrorStatus(err), err.Error(), "", "")
 		return
 	}
 	http.Redirect(response, request, "/organizations/"+organizationID+"/members", http.StatusSeeOther)
@@ -79,7 +95,7 @@ func (handlers *authHandlers) removeMember(response http.ResponseWriter, request
 	organizationID := request.PathValue("organizationID")
 	err := handlers.collaboration.RemoveMember(request.Context(), user.ID, organizationID, request.PathValue("memberUserID"))
 	if err != nil {
-		handlers.renderTeam(response, request, collaborationErrorStatus(err), err.Error(), "")
+		handlers.renderTeam(response, request, collaborationErrorStatus(err), err.Error(), "", "")
 		return
 	}
 	http.Redirect(response, request, "/organizations/"+organizationID+"/members", http.StatusSeeOther)
@@ -120,7 +136,7 @@ func (handlers *authHandlers) acceptInvitation(response http.ResponseWriter, req
 	http.Redirect(response, request, "/app", http.StatusSeeOther)
 }
 
-func (handlers *authHandlers) renderTeam(response http.ResponseWriter, request *http.Request, status int, message, inviteURL string) {
+func (handlers *authHandlers) renderTeam(response http.ResponseWriter, request *http.Request, status int, message, notice, inviteURL string) {
 	user := currentUser(request.Context())
 	team, err := handlers.collaboration.Team(request.Context(), user.ID, request.PathValue("organizationID"))
 	if err != nil {
@@ -146,6 +162,7 @@ func (handlers *authHandlers) renderTeam(response http.ResponseWriter, request *
 		Team:           team,
 		CSRFToken:      token,
 		Error:          message,
+		Notice:         notice,
 		InviteURL:      inviteURL,
 		CanCollaborate: entitlements.ForPlan(organization.Plan).CanCollaborate,
 	})

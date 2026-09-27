@@ -375,6 +375,14 @@ func TestOrganizationSwitchingAndForgedSelectionDenial(t *testing.T) {
 	if !strings.Contains(secondDashboard.Body.String(), "Second FFL") {
 		t.Fatalf("expected second organization selection, got %q", secondDashboard.Body.String())
 	}
+	for _, expected := range []string{`src="/static/js/organization-switcher.js"`, `type="submit">Switch</button>`} {
+		if !strings.Contains(secondDashboard.Body.String(), expected) {
+			t.Errorf("expected collection switcher to contain %q", expected)
+		}
+	}
+	if strings.Contains(secondDashboard.Body.String(), "onchange=") {
+		t.Error("collection switcher must not use a CSP-blocked inline event handler")
+	}
 	switched := performRequest(t, server, http.MethodPost, "/organizations/switch", url.Values{
 		"csrf_token": {formToken(t, secondDashboard)}, "organization_id": {firstTeam[1]},
 	}, []*http.Cookie{sessionCookie, csrfCookie, secondSelection})

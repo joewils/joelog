@@ -18,7 +18,7 @@
       <h1 class="mt-1 text-3xl font-semibold">Collection sharing</h1>
     </div>
     {{if .Error}}<p class="mt-5 border-l-4 border-red-600 bg-red-50 p-3 text-sm text-red-900" role="alert">{{.Error}}</p>{{end}}
-    {{if .InviteURL}}<div class="mt-5 border-l-4 border-emerald-700 bg-emerald-50 p-4"><p class="font-semibold text-emerald-950">Invitation created</p><p class="mt-1 break-all font-mono text-sm">{{.InviteURL}}</p></div>{{end}}
+    {{if or .Notice .InviteURL}}<div class="mt-5 border-l-4 border-emerald-700 bg-emerald-50 p-4"><p class="font-semibold text-emerald-950">{{if .Notice}}{{.Notice}}{{else}}Invitation created{{end}}</p>{{if .InviteURL}}<p class="mt-1 break-all font-mono text-sm">{{.InviteURL}}</p>{{end}}</div>{{end}}
 
     <section class="mt-8 grid gap-6 lg:grid-cols-[1fr_20rem]">
       <div>

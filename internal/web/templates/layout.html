@@ -12,6 +12,7 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
   <script src="/static/js/htmx.min.js" defer></script>
+  <script src="/static/js/organization-switcher.js" defer></script>
 </head>
 <body class="flex min-h-screen flex-col bg-stone-100 font-sans text-zinc-950 antialiased">
   <div class="flex-1 lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]">
@@ -41,12 +42,13 @@
         </div>
         <div class="flex items-center gap-3">
           {{if gt (len .Organizations) 1}}
-          <form method="post" action="/organizations/switch">
+          <form class="flex items-center gap-2" method="post" action="/organizations/switch">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <label class="sr-only" for="organization-switcher">Collection</label>
-            <select id="organization-switcher" class="border border-zinc-400 bg-white px-2 py-2 text-sm" name="organization_id" onchange="this.form.submit()">
+            <select id="organization-switcher" class="border border-zinc-400 bg-white px-2 py-2 text-sm" name="organization_id">
               {{range .Organizations}}<option value="{{.ID}}"{{if eq .ID $.OrganizationID}} selected{{end}}>{{.DisplayName}}</option>{{end}}
             </select>
+            <button class="border border-zinc-400 bg-white px-3 py-2 text-sm font-semibold hover:bg-amber-50" type="submit">Switch</button>
           </form>
           {{end}}
           {{if .UserName}}<span class="text-sm text-zinc-600">{{.UserName}}</span>{{end}}
