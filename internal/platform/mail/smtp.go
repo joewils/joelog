@@ -2,12 +2,14 @@ package mail
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/mail"
 	"net/smtp"
 	"strings"
+	"time"
 )
 
 type SMTP struct {
@@ -56,8 +58,53 @@ func (mailer *SMTP) Send(ctx context.Context, recipient, subject, text string) e
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n" +
 		"\r\n" + text + "\r\n")
-	if err := smtp.SendMail(mailer.address, auth, mailer.from, []string{recipient}, message); err != nil {
-		return fmt.Errorf("send SMTP message: %w", err)
+	connection, err := (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, "tcp", mailer.address)
+	if err != nil {
+		return fmt.Errorf("connect SMTP server: %w", err)
+	}
+	defer connection.Close()
+	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	defer stop()
+	deadline := time.Now().Add(30 * time.Second)
+	if at, ok := ctx.Deadline(); ok && at.Before(deadline) {
+		deadline = at
+	}
+	if err := connection.SetDeadline(deadline); err != nil {
+		return fmt.Errorf("set SMTP deadline: %w", err)
+	}
+	client, err := smtp.NewClient(connection, mailer.host)
+	if err != nil {
+		return fmt.Errorf("initialize SMTP client: %w", errors.Join(err, ctx.Err()))
+	}
+	defer client.Close()
+	if supported, _ := client.Extension("STARTTLS"); supported {
+		if err := client.StartTLS(&tls.Config{ServerName: mailer.host, MinVersion: tls.VersionTLS12}); err != nil {
+			return fmt.Errorf("start SMTP TLS: %w", err)
+		}
+	}
+	if auth != nil {
+		if err := client.Auth(auth); err != nil {
+			return fmt.Errorf("authenticate SMTP client: %w", err)
+		}
+	}
+	if err := client.Mail(mailer.from); err != nil {
+		return fmt.Errorf("set SMTP sender: %w", err)
+	}
+	if err := client.Rcpt(recipient); err != nil {
+		return fmt.Errorf("set SMTP recipient: %w", err)
+	}
+	writer, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("start SMTP message: %w", err)
+	}
+	if _, err := writer.Write(message); err != nil {
+		return fmt.Errorf("write SMTP message: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("finish SMTP message: %w", err)
+	}
+	if err := client.Quit(); err != nil {
+		return fmt.Errorf("close SMTP session: %w", err)
 	}
 	return nil
 }

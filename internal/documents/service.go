@@ -87,6 +87,19 @@ func NewService(store *platformdb.TenantStore, objects ObjectStore, actorID stri
 }
 
 func (service *Service) Upload(ctx context.Context, input UploadInput) (Document, error) {
+	return service.upload(ctx, input, "")
+}
+
+// UploadWithID resumes an application-managed upload after an interrupted receipt
+// write. A completed upload is reusable only when its immutable content matches.
+func (service *Service) UploadWithID(ctx context.Context, input UploadInput, uploadID string) (Document, error) {
+	if _, err := canonicalUUID(uploadID, "upload ID"); err != nil {
+		return Document{}, err
+	}
+	return service.upload(ctx, input, uploadID)
+}
+
+func (service *Service) upload(ctx context.Context, input UploadInput, uploadID string) (Document, error) {
 	if !service.role.CanWriteInventory() {
 		return Document{}, ErrForbidden
 	}
@@ -121,6 +134,20 @@ func (service *Service) Upload(ctx context.Context, input UploadInput) (Document
 		return Document{}, fmt.Errorf("generate document ID: %w", err)
 	}
 	digest := sha256.Sum256(input.Content)
+	if uploadID != "" {
+		documentID, _ = uuid.Parse(uploadID)
+		var existing Document
+		err := scanDocument(service.store.DB().QueryRowContext(ctx, documentSelect+` WHERE organization_id = ? AND id = ? AND deleted_at IS NULL`, service.store.OrganizationID(), uploadID), &existing)
+		if err == nil {
+			if existing.FirearmID != firearmID || existing.Filename != filename || existing.ContentType != contentType || existing.SHA256 != hex.EncodeToString(digest[:]) || existing.ByteSize != int64(len(input.Content)) || existing.UploadedBy != service.actorID {
+				return Document{}, ErrIntegrity
+			}
+			return existing, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Document{}, fmt.Errorf("load resumed upload: %w", err)
+		}
+	}
 	document := Document{
 		ID: documentID.String(), FirearmID: firearmID, Filename: filename, ContentType: contentType,
 		ByteSize: int64(len(input.Content)), SHA256: hex.EncodeToString(digest[:]),
@@ -292,7 +319,7 @@ func (service *Service) releaseStorage(ctx context.Context, reservationID string
 	_ = tx.Commit()
 }
 
-func (service *Service) ListForFirearm(ctx context.Context, firearmID string) ([]Document, error) {
+func (service *Service) ListForFirearm(ctx context.Context, firearmID string, pages ...platformdb.Page) ([]Document, error) {
 	if service.role == organizations.RoleInspector {
 		return nil, ErrForbidden
 	}
@@ -300,7 +327,11 @@ func (service *Service) ListForFirearm(ctx context.Context, firearmID string) ([
 	if err != nil {
 		return nil, err
 	}
-	rows, err := service.store.DB().QueryContext(ctx, documentSelect+` WHERE organization_id = ? AND firearm_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC`, service.store.OrganizationID(), firearmID)
+	query, err := platformdb.PageQuery(documentSelect+` WHERE organization_id = ? AND firearm_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := service.store.DB().QueryContext(ctx, query, service.store.OrganizationID(), firearmID)
 	if err != nil {
 		return nil, fmt.Errorf("list firearm documents: %w", err)
 	}

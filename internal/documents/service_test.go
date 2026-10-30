@@ -6,12 +6,35 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
 	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
+
+func TestUploadWithIDRecoversPublicationWithoutDuplicatingStorage(t *testing.T) {
+	fixture := newDocumentsFixture(t, documentsOrganizationID)
+	input := UploadInput{FirearmID: fixture.firearm.ID, Filename: "resumable.pdf", DeclaredType: "application/pdf", Content: []byte("%PDF-1.7\nrecoverable")}
+	id := uuid.NewString()
+	document, err := fixture.service.UploadWithID(context.Background(), input, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := fixture.service.UploadWithID(context.Background(), input, id)
+	if err != nil || replayed.ID != document.ID || len(fixture.objects.content) != 1 {
+		t.Fatalf("resumed upload=%#v objects=%d err=%v", replayed, len(fixture.objects.content), err)
+	}
+	var documentBytes, reservedBytes int64
+	if err := fixture.store.DB().QueryRow(`SELECT document_bytes, reserved_document_bytes FROM organization_usage WHERE organization_id = ?`, documentsOrganizationID).Scan(&documentBytes, &reservedBytes); err != nil || documentBytes != int64(len(input.Content)) || reservedBytes != 0 {
+		t.Fatalf("resumed usage=%d reserved=%d err=%v", documentBytes, reservedBytes, err)
+	}
+	input.Content = []byte("%PDF-1.7\nchanged")
+	if _, err := fixture.service.UploadWithID(context.Background(), input, id); !errors.Is(err, ErrIntegrity) {
+		t.Fatalf("ID reused for different content: %v", err)
+	}
+}
 
 const documentsOwnerID = "018f47f0-7b5a-7c36-a9a1-ec295b719310"
 const documentsGuestID = "018f47f0-7b5a-7c36-a9a1-ec295b719311"

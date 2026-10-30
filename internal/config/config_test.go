@@ -7,6 +7,9 @@ import (
 
 func TestLoadDefaults(t *testing.T) {
 	t.Setenv("APP_ENV", "development")
+	t.Setenv("MCP_ENABLED", "false")
+	t.Setenv("MCP_MUTATIONS_ENABLED", "false")
+	t.Setenv("MCP_SENSITIVE_FORMS_ENABLED", "false")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("load default configuration: %v", err)
@@ -25,6 +28,62 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.AdminHost != "localhost" || cfg.AdminMutations {
 		t.Fatalf("unexpected administration defaults: %#v", cfg)
+	}
+	if cfg.MCPEnabled || cfg.MCPMutationsEnabled || cfg.MCPFormsEnabled {
+		t.Fatal("expected MCP and its higher-risk capabilities to be disabled by default")
+	}
+}
+
+func TestLoadMCPSettings(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("MCP_ENABLED", "true")
+	t.Setenv("MCP_OAUTH_CLIENT_ID", "vscode")
+	t.Setenv("MCP_OAUTH_REDIRECT_URI", "http://127.0.0.1:8765/callback")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load local MCP configuration: %v", err)
+	}
+	if !cfg.MCPEnabled || cfg.MCPClientID != "vscode" || cfg.MCPRedirectURI != "http://127.0.0.1:8765/callback" || cfg.MCPClientName == "" {
+		t.Fatalf("unexpected MCP configuration: %#v", cfg)
+	}
+
+	t.Setenv("MCP_OAUTH_REDIRECT_URI", "ftp://example.com/callback")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected unsupported redirect URI scheme to be rejected")
+	}
+	t.Setenv("MCP_OAUTH_REDIRECT_URI", "https://example.com/callback")
+	t.Setenv("PUBLIC_BASE_URL", "https://example.com/subpath")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected a path in the canonical MCP issuer to be rejected")
+	}
+	t.Setenv("PUBLIC_BASE_URL", "https://user:password@example.com")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected credentials in the canonical issuer to be rejected")
+	}
+	t.Setenv("PUBLIC_BASE_URL", "https://example.com")
+	t.Setenv("MCP_OAUTH_CLIENT_ID", "client\u00e9")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected a non-ASCII client ID to be rejected")
+	}
+}
+
+func TestLoadMCPWriteFlagsRequireEndpointAndRemainIndependent(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("MCP_ENABLED", "true")
+	t.Setenv("MCP_OAUTH_CLIENT_ID", "vscode")
+	t.Setenv("MCP_OAUTH_REDIRECT_URI", "http://127.0.0.1:8765/callback")
+	t.Setenv("MCP_MUTATIONS_ENABLED", "true")
+	if cfg, err := Load(); err != nil || !cfg.MCPMutationsEnabled || cfg.MCPFormsEnabled {
+		t.Fatalf("expected explicitly enabled mutations: %v", err)
+	}
+	t.Setenv("MCP_MUTATIONS_ENABLED", "false")
+	t.Setenv("MCP_SENSITIVE_FORMS_ENABLED", "true")
+	if cfg, err := Load(); err != nil || cfg.MCPMutationsEnabled || !cfg.MCPFormsEnabled {
+		t.Fatalf("expected independently enabled sensitive form reads: %v", err)
+	}
+	t.Setenv("MCP_ENABLED", "false")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected endpoint requirement for sensitive forms")
 	}
 }
 

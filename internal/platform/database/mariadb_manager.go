@@ -220,11 +220,11 @@ func (manager *MariaDBManager) ProvisionOrganization(ctx context.Context, organi
 		return errors.New("organization ID must be a canonical UUID")
 	}
 
-	transaction, err := manager.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	transaction, commit, rollback, err := BeginTransaction(ctx, manager.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin organization provisioning: %w", err)
 	}
-	defer transaction.Rollback()
+	defer rollback()
 
 	var status string
 	err = transaction.QueryRowContext(ctx, `
@@ -264,7 +264,7 @@ func (manager *MariaDBManager) ProvisionOrganization(ctx context.Context, organi
 	`, organizationID); err != nil {
 		return fmt.Errorf("initialize organization usage: %w", err)
 	}
-	if err := transaction.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return fmt.Errorf("commit organization provisioning: %w", err)
 	}
 	return nil

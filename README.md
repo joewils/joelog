@@ -99,6 +99,11 @@ replay-resistant MFA login. Organization selection is stored in a host-only
 cookie but resolved against authenticated membership before an
 organization-bound store is created.
 
+An opt-in headless MCP endpoint supports delegated collection reads and writes,
+collaboration, private files, reports, audits, inspection, and separately gated
+sensitive drafts. Human attestations remain on the website. See the
+[MCP setup, tool reference, and release gates](docs/headless-mcp.md) before enabling it.
+
 ## Backup and recovery
 
 JoeLog does not currently create or restore MariaDB backups. The only database

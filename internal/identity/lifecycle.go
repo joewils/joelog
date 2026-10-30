@@ -196,6 +196,9 @@ func (service *AuthService) ResetPassword(ctx context.Context, token, password s
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now, userID); err != nil {
 		return fmt.Errorf("revoke password reset sessions: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now, userID); err != nil {
+		return fmt.Errorf("revoke password reset MCP grants: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE platform_admin_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now, userID); err != nil {
 		return fmt.Errorf("revoke password reset admin sessions: %w", err)
 	}

@@ -38,13 +38,29 @@ func TestWelcomePage(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, response.Code)
 	}
-	for _, content := range []string{"JoeLog", "Personal firearm collections", "family and close friends", "Data encryption", "Privacy", "Role-based access", "Logical tenant isolation", "Provenance with a purpose", "Insurance readiness", "Estate continuity", "ATF-informed recordkeeping", "Built with regulated-record discipline", "not currently an ATF-compliant electronic recordkeeping system", "Annual plans", "Starter features", "Collector features", "Collector+ features", "$0", "$24", "$108", "Regulated FFL recordkeeping will be priced separately"} {
+	for _, content := range []string{"JoeLog", "Personal firearm collections", "family and close friends", "Explore the full JoeLog demo", "free Starter plan", "Personal collection", "50 records", "Family collection", "70 records", "Sign up free to explore", "fictional and reset periodically", "Data encryption", "Privacy", "Role-based access", "Logical tenant isolation", "Provenance with a purpose", "Insurance readiness", "Estate continuity", "ATF-informed recordkeeping", "Built with regulated-record discipline", "not currently an ATF-compliant electronic recordkeeping system", "Annual plans", "Starter features", "Collector features", "Collector+ features", "$0", "$24", "$108", "Regulated FFL recordkeeping will be priced separately"} {
 		if !strings.Contains(response.Body.String(), content) {
 			t.Fatalf("expected welcome page to contain %q", content)
 		}
 	}
 	if !strings.Contains(response.Body.String(), `href="/preview"`) {
 		t.Error("expected a link to the product preview")
+	}
+	if !strings.Contains(response.Body.String(), `href="/register">Sign up free to explore</a>`) {
+		t.Error("expected the demo signup CTA to link to registration")
+	}
+	for _, content := range []string{
+		`href="#mcp"`, `id="mcp"`, `aria-labelledby="mcp-heading"`,
+		"Native MCP integration", "Model Context Protocol (MCP)", "native headless interface",
+		"Build a connected collection", "Controlled rollout with pre-registered, compatible clients",
+		"Legal attestations and account-security ceremonies stay human-controlled",
+	} {
+		if !strings.Contains(response.Body.String(), content) {
+			t.Errorf("expected MCP feature section to contain %q", content)
+		}
+	}
+	if strings.Index(response.Body.String(), `id="mcp"`) > strings.Index(response.Body.String(), `id="demo-heading"`) {
+		t.Error("expected prominent MCP feature section before the demo section")
 	}
 	for _, href := range []string{`href="/privacy"`, `href="/terms"`, `href="/security"`, `href="/technology"`} {
 		if count := strings.Count(response.Body.String(), href); count != 1 {

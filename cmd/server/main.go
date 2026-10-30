@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -101,6 +102,12 @@ func main() {
 		demoSharer = demoService
 	}
 
+	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	var workers sync.WaitGroup
+	defer func() {
+		stop()
+		workers.Wait()
+	}()
 	publicHandler := web.NewServer(web.Dependencies{
 		HealthChecker:   databaseManager,
 		Logger:          logger,
@@ -115,6 +122,20 @@ func main() {
 		ExposeDevTokens: cfg.ExposeDevTokens,
 		SecureCookies:   cfg.SecureCookies,
 		DemoSharer:      demoSharer,
+		StartBackground: func(work func(context.Context)) {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				work(shutdownContext)
+			}()
+		},
+		ControlDB:           databaseManager.Control(),
+		MCPEnabled:          cfg.MCPEnabled,
+		MCPMutationsEnabled: cfg.MCPMutationsEnabled,
+		MCPFormsEnabled:     cfg.MCPFormsEnabled,
+		MCPClientID:         cfg.MCPClientID,
+		MCPClientName:       cfg.MCPClientName,
+		MCPRedirectURI:      cfg.MCPRedirectURI,
 	})
 	var rootHandler http.Handler = publicHandler
 	if cfg.AdminHost != "" {
@@ -165,9 +186,6 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-
-	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	serverErrors := make(chan error, 1)
 	go func() {

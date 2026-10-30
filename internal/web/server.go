@@ -2,16 +2,20 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"html/template"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/joewils/joeffl/internal/delegation"
 	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/inventory"
+	"github.com/joewils/joeffl/internal/mcpserver"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
@@ -47,19 +51,27 @@ type DemoSharer interface {
 }
 
 type Dependencies struct {
-	HealthChecker   HealthChecker
-	Logger          *slog.Logger
-	Auth            *identity.AuthService
-	Organizations   *organizations.Service
-	Collaboration   *organizations.CollaborationService
-	Tenants         TenantStoreProvider
-	DocumentObjects documents.ObjectStore
-	Mailer          MessageSender
-	PublicBaseURL   string
-	Form4473Key     []byte
-	ExposeDevTokens bool
-	SecureCookies   bool
-	DemoSharer      DemoSharer
+	HealthChecker       HealthChecker
+	Logger              *slog.Logger
+	Auth                *identity.AuthService
+	Organizations       *organizations.Service
+	Collaboration       *organizations.CollaborationService
+	Tenants             TenantStoreProvider
+	DocumentObjects     documents.ObjectStore
+	Mailer              MessageSender
+	PublicBaseURL       string
+	Form4473Key         []byte
+	ExposeDevTokens     bool
+	SecureCookies       bool
+	DemoSharer          DemoSharer
+	ControlDB           *sql.DB
+	MCPEnabled          bool
+	MCPMutationsEnabled bool
+	MCPFormsEnabled     bool
+	StartBackground     func(func(context.Context))
+	MCPClientID         string
+	MCPClientName       string
+	MCPRedirectURI      string
 }
 
 func NewServer(dependencies Dependencies) http.Handler {
@@ -87,6 +99,41 @@ func NewServer(dependencies Dependencies) http.Handler {
 	mux.HandleFunc("GET /security", staticPage("security"))
 	mux.HandleFunc("GET /technology", staticPage("technology"))
 	mux.HandleFunc("GET /preview", staticPage("preview"))
+	var mcpOAuth *delegation.OAuthServer
+	if dependencies.MCPEnabled {
+		if dependencies.ControlDB == nil || dependencies.Organizations == nil || dependencies.Tenants == nil {
+			panic("MCP is enabled without its database and collection services")
+		}
+		issuer := strings.TrimRight(dependencies.PublicBaseURL, "/")
+		oauth, err := delegation.NewOAuthServer(
+			dependencies.ControlDB, issuer, issuer+"/mcp",
+			dependencies.MCPClientID, dependencies.MCPClientName, dependencies.MCPRedirectURI,
+		)
+		if err != nil {
+			panic("initialize MCP delegated authorization: " + err.Error())
+		}
+		mcpHandler, err := mcpserver.New(mcpserver.Dependencies{
+			OAuth: oauth, Organizations: dependencies.Organizations, Tenants: dependencies.Tenants,
+			DB: dependencies.ControlDB, Objects: dependencies.DocumentObjects, Mailer: dependencies.Mailer,
+			Logger: dependencies.Logger, Form4473Key: dependencies.Form4473Key,
+			MutationsEnabled: dependencies.MCPMutationsEnabled, FormsEnabled: dependencies.MCPFormsEnabled,
+			PublicBaseURL: dependencies.PublicBaseURL,
+		})
+		if err != nil {
+			panic("initialize MCP endpoint: " + err.Error())
+		}
+		mcpOAuth = oauth
+		if dependencies.StartBackground != nil && dependencies.MCPMutationsEnabled && dependencies.Mailer != nil {
+			dependencies.StartBackground(mcpHandler.RunNotificationOutbox)
+		}
+		for _, method := range []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"} {
+			mux.Handle(method+" /mcp", mcpHandler)
+			mux.Handle(method+" /mcp/", mcpHandler)
+		}
+		mux.Handle("POST /oauth/token", mcpHandler)
+		mux.Handle("GET /.well-known/oauth-protected-resource/mcp", mcpHandler)
+		mux.Handle("GET /.well-known/oauth-authorization-server", mcpHandler)
+	}
 	mux.HandleFunc("GET /", func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/" {
 			http.NotFound(response, request)
@@ -111,6 +158,7 @@ func NewServer(dependencies Dependencies) http.Handler {
 	})
 	if dependencies.Auth != nil && dependencies.Organizations != nil {
 		authHandlers := newAuthHandlers(templates, dependencies)
+		authHandlers.mcpOAuth = mcpOAuth
 		authHandlers.register(mux)
 		mux.Handle("GET /app", authHandlers.requireUser(authHandlers.requireTenant(http.HandlerFunc(authHandlers.dashboard))))
 		mux.Handle("GET /app/dashboard/stats", authHandlers.requireUser(authHandlers.requireTenant(http.HandlerFunc(authHandlers.dashboardStats))))
@@ -121,6 +169,9 @@ func NewServer(dependencies Dependencies) http.Handler {
 		}
 		if dependencies.DocumentObjects != nil {
 			authHandlers.registerDocuments(mux)
+		}
+		if mcpOAuth != nil {
+			authHandlers.registerMCP(mux)
 		}
 	} else {
 		mux.Handle("GET /app", dashboardHandler)

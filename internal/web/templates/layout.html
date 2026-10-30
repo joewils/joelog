@@ -46,7 +46,7 @@
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <label class="sr-only" for="organization-switcher">Collection</label>
             <select id="organization-switcher" class="border border-zinc-400 bg-white px-2 py-2 text-sm" name="organization_id">
-              {{range .Organizations}}<option value="{{.ID}}"{{if eq .ID $.OrganizationID}} selected{{end}}>{{.DisplayName}}</option>{{end}}
+              {{range .Organizations}}<option value="{{.ID}}"{{if eq .ID $.OrganizationID}} selected{{end}}>{{.Label}}</option>{{end}}
             </select>
             <button class="border border-zinc-400 bg-white px-3 py-2 text-sm font-semibold hover:bg-amber-50" type="submit">Switch</button>
           </form>

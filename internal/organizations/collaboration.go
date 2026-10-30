@@ -16,6 +16,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/entitlements"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 var (
@@ -115,11 +116,11 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 		return Invitation{}, err
 	}
 
-	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Invitation{}, fmt.Errorf("begin invitation transaction: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	actorRole, err := membershipRoleForUpdate(ctx, tx, input.OrganizationID, input.ActorUserID)
 	if err != nil || !actorRole.CanManageMembers() {
 		return Invitation{}, ErrForbidden
@@ -185,13 +186,24 @@ func (service *CollaborationService) Invite(ctx context.Context, input InviteInp
 		}
 		return Invitation{}, fmt.Errorf("create invitation: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Invitation{}, fmt.Errorf("commit invitation: %w", err)
 	}
 	return invitation, nil
 }
 
 func (service *CollaborationService) Accept(ctx context.Context, token, userID string) (Membership, error) {
+	return service.accept(ctx, token, userID, "")
+}
+
+func (service *CollaborationService) AcceptForOrganization(ctx context.Context, token, userID, organizationID string) (Membership, error) {
+	if err := validateOrganizationID(organizationID); err != nil {
+		return Membership{}, err
+	}
+	return service.accept(ctx, token, userID, organizationID)
+}
+
+func (service *CollaborationService) accept(ctx context.Context, token, userID, expectedOrganizationID string) (Membership, error) {
 	if err := validateUserID(userID); err != nil {
 		return Membership{}, err
 	}
@@ -200,11 +212,11 @@ func (service *CollaborationService) Accept(ctx context.Context, token, userID s
 		return Membership{}, ErrInvalidInvitation
 	}
 
-	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Membership{}, fmt.Errorf("begin invitation acceptance: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 
 	now := service.now().UTC()
 	rows, err := tx.QueryContext(ctx, `
@@ -246,12 +258,8 @@ func (service *CollaborationService) Accept(ctx context.Context, token, userID s
 		return Membership{}, ErrInvalidInvitation
 	}
 	match := matches[0]
-	plan, err := entitlements.LoadForUpdate(ctx, tx, match.organizationID, service.now())
-	if err != nil {
-		return Membership{}, err
-	}
-	if !plan.CanCollaborate {
-		return Membership{}, ErrPlanUnavailable
+	if expectedOrganizationID != "" && match.organizationID != expectedOrganizationID {
+		return Membership{}, ErrInvalidInvitation
 	}
 
 	var userEmail string
@@ -283,7 +291,7 @@ func (service *CollaborationService) Accept(ctx context.Context, token, userID s
 	if err != nil || rowsAffected != 1 {
 		return Membership{}, ErrInvalidInvitation
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Membership{}, fmt.Errorf("commit invitation acceptance: %w", err)
 	}
 	return Membership{OrganizationID: match.organizationID, UserID: userID, Role: match.role}, nil
@@ -300,11 +308,11 @@ func (service *CollaborationService) RevokeInvitation(ctx context.Context, actor
 		return errors.New("invitation ID must be a UUID")
 	}
 
-	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin invitation revocation: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	actorRole, err := membershipRoleForUpdate(ctx, tx, organizationID, actorUserID)
 	if err != nil || !actorRole.CanManageMembers() {
 		return ErrForbidden
@@ -333,7 +341,7 @@ func (service *CollaborationService) RevokeInvitation(ctx context.Context, actor
 	if err != nil || rowsAffected != 1 {
 		return ErrInvalidInvitation
 	}
-	return tx.Commit()
+	return commit()
 }
 
 func (service *CollaborationService) RemoveMember(ctx context.Context, actorUserID, organizationID, memberUserID string) error {
@@ -347,11 +355,11 @@ func (service *CollaborationService) RemoveMember(ctx context.Context, actorUser
 		return err
 	}
 
-	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin member removal: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	actorRole, err := membershipRoleForUpdate(ctx, tx, organizationID, actorUserID)
 	if err != nil || !actorRole.CanManageMembers() {
 		return ErrForbidden
@@ -379,13 +387,13 @@ func (service *CollaborationService) RemoveMember(ctx context.Context, actorUser
 	`, service.now().UTC().Unix(), memberUserID); err != nil {
 		return fmt.Errorf("revoke removed member sessions: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return fmt.Errorf("commit member removal: %w", err)
 	}
 	return nil
 }
 
-func (service *CollaborationService) Team(ctx context.Context, actorUserID, organizationID string) (Team, error) {
+func (service *CollaborationService) Team(ctx context.Context, actorUserID, organizationID string, pages ...platformdb.Page) (Team, error) {
 	if err := validateUserID(actorUserID); err != nil {
 		return Team{}, err
 	}
@@ -408,14 +416,18 @@ func (service *CollaborationService) Team(ctx context.Context, actorUserID, orga
 		return Team{}, fmt.Errorf("load team organization: %w", err)
 	}
 	// Demo auto-shared members are hidden from everyone but themselves.
-	members, err := tx.QueryContext(ctx, `
+	memberQuery, err := platformdb.PageQuery(`
 		SELECT u.id, u.email, u.display_name, m.role
 		FROM memberships m
 		JOIN users u ON u.id = m.user_id
 		WHERE m.organization_id = ? AND (m.auto_shared = 0 OR m.user_id = ?)
 		ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'collaborator' THEN 2 ELSE 3 END,
-		         u.display_name COLLATE utf8mb4_unicode_ci
-	`, organizationID, actorUserID)
+		         u.display_name COLLATE utf8mb4_unicode_ci, u.id
+	`, pages...)
+	if err != nil {
+		return Team{}, err
+	}
+	members, err := tx.QueryContext(ctx, memberQuery, organizationID, actorUserID)
 	if err != nil {
 		return Team{}, fmt.Errorf("list team members: %w", err)
 	}
@@ -435,15 +447,19 @@ func (service *CollaborationService) Team(ctx context.Context, actorUserID, orga
 		return Team{}, fmt.Errorf("close team members: %w", err)
 	}
 
-	invitations, err := tx.QueryContext(ctx, `
+	invitationQuery, err := platformdb.PageQuery(`
 		SELECT id, email, role, expires_at
 		FROM invitations
 		WHERE organization_id = ?
 		  AND accepted_at IS NULL
 		  AND revoked_at IS NULL
 		  AND expires_at > ?
-		ORDER BY email
-	`, organizationID, formatDatabaseTime(service.now()))
+		ORDER BY email, id
+	`, pages...)
+	if err != nil {
+		return Team{}, err
+	}
+	invitations, err := tx.QueryContext(ctx, invitationQuery, organizationID, formatDatabaseTime(service.now()))
 	if err != nil {
 		return Team{}, fmt.Errorf("list pending invitations: %w", err)
 	}

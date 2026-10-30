@@ -72,6 +72,9 @@ func (service *Service) changeUserStatus(ctx context.Context, actor Actor, input
 	}
 	now := service.now().UTC()
 	if toStatus == "suspended" {
+		if _, err := tx.ExecContext(ctx, `UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now.Unix(), input.UserID); err != nil {
+			return fmt.Errorf("revoke suspended user delegated connections: %w", err)
+		}
 		_, err = tx.ExecContext(ctx, `
 			UPDATE users SET status = 'suspended', suspended_at = ?, suspended_by_user_id = ?,
 			       suspension_reason = ?, version = version + 1, updated_at = ?
@@ -132,6 +135,9 @@ func (service *Service) RevokeUserSessions(ctx context.Context, actor Actor, use
 		return ErrNotFound
 	}
 	now := service.now().UTC()
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now.Unix(), userID); err != nil {
+		return fmt.Errorf("revoke user delegated connections: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, now.Unix(), userID); err != nil {
 		return fmt.Errorf("revoke user sessions: %w", err)
 	}
@@ -208,6 +214,12 @@ func (service *Service) changeOrganizationStatus(ctx context.Context, actor Acto
 		return fmt.Errorf("update organization lifecycle: %w", err)
 	}
 	if input.RevokeSessions && toStatus == "suspended" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, ?)
+			WHERE user_id IN (SELECT user_id FROM memberships WHERE organization_id = ?)
+		`, now.Unix(), input.OrganizationID); err != nil {
+			return fmt.Errorf("revoke organization member delegated connections: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sessions SET revoked_at = COALESCE(revoked_at, ?)
 			WHERE user_id IN (SELECT user_id FROM memberships WHERE organization_id = ?)

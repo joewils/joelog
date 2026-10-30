@@ -55,6 +55,12 @@ type Config struct {
 	DemoSiteEnabled       bool
 	DemoOwnerEmail        string
 	DemoOwnerPassword     string
+	MCPEnabled            bool
+	MCPMutationsEnabled   bool
+	MCPFormsEnabled       bool
+	MCPClientID           string
+	MCPClientName         string
+	MCPRedirectURI        string
 }
 
 func Load() (Config, error) {
@@ -143,6 +149,18 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse DEMO_SITE_ENABLED: %w", err)
 	}
+	mcpEnabled, err := strconv.ParseBool(envOrDefault("MCP_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse MCP_ENABLED: %w", err)
+	}
+	mcpMutationsEnabled, err := strconv.ParseBool(envOrDefault("MCP_MUTATIONS_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse MCP_MUTATIONS_ENABLED: %w", err)
+	}
+	mcpFormsEnabled, err := strconv.ParseBool(envOrDefault("MCP_SENSITIVE_FORMS_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse MCP_SENSITIVE_FORMS_ENABLED: %w", err)
+	}
 
 	cfg := Config{
 		Environment:           environment,
@@ -185,6 +203,12 @@ func Load() (Config, error) {
 		DemoSiteEnabled:       demoSiteEnabled,
 		DemoOwnerEmail:        strings.ToLower(strings.TrimSpace(envOrDefault("DEMO_OWNER_EMAIL", "aubergine@joelog.com"))),
 		DemoOwnerPassword:     os.Getenv("DEMO_OWNER_PASSWORD"),
+		MCPEnabled:            mcpEnabled,
+		MCPMutationsEnabled:   mcpMutationsEnabled,
+		MCPFormsEnabled:       mcpFormsEnabled,
+		MCPClientID:           strings.TrimSpace(os.Getenv("MCP_OAUTH_CLIENT_ID")),
+		MCPClientName:         strings.TrimSpace(envOrDefault("MCP_OAUTH_CLIENT_NAME", "JoeLog MCP")),
+		MCPRedirectURI:        strings.TrimSpace(os.Getenv("MCP_OAUTH_REDIRECT_URI")),
 	}
 
 	if cfg.HTTPAddress == "" {
@@ -222,7 +246,7 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY, and S3_SECRET_KEY are required for S3 storage")
 	}
 	baseURL, err := url.Parse(cfg.PublicBaseURL)
-	if err != nil || baseURL.Host == "" || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.RawQuery != "" || baseURL.Fragment != "" {
+	if err != nil || baseURL.Host == "" || baseURL.User != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return Config{}, fmt.Errorf("PUBLIC_BASE_URL must be an absolute HTTP(S) URL without a query or fragment")
 	}
 	if cfg.AdminBaseURL != "" {
@@ -249,6 +273,31 @@ func Load() (Config, error) {
 		if cfg.DemoOwnerPassword == "" {
 			return Config{}, fmt.Errorf("DEMO_OWNER_PASSWORD is required when DEMO_SITE_ENABLED is true")
 		}
+	}
+	if cfg.MCPEnabled {
+		if cfg.MCPClientID == "" || len(cfg.MCPClientID) > 128 {
+			return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_ID must be set to a registered client ID when MCP_ENABLED is true")
+		}
+		for _, character := range cfg.MCPClientID {
+			if character < 33 || character > 126 {
+				return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_ID must contain only printable non-space ASCII characters")
+			}
+		}
+		if cfg.MCPClientName == "" || len(cfg.MCPClientName) > 160 {
+			return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_NAME must be between 1 and 160 characters")
+		}
+		redirectURI, err := url.Parse(cfg.MCPRedirectURI)
+		localEnvironment := environment == "development" || environment == "test"
+		validScheme := err == nil && (redirectURI.Scheme == "https" || (localEnvironment && redirectURI.Scheme == "http"))
+		if !validScheme || redirectURI.Host == "" || redirectURI.User != nil || redirectURI.Fragment != "" {
+			return Config{}, fmt.Errorf("MCP_OAUTH_REDIRECT_URI must be an absolute registered HTTPS URI (HTTP is permitted only in development and test)")
+		}
+		if baseURL.Path != "" && baseURL.Path != "/" {
+			return Config{}, fmt.Errorf("PUBLIC_BASE_URL must not include a path when MCP_ENABLED is true")
+		}
+	}
+	if (cfg.MCPMutationsEnabled || cfg.MCPFormsEnabled) && !cfg.MCPEnabled {
+		return Config{}, fmt.Errorf("MCP_ENABLED must be true when MCP mutation or sensitive-form flags are enabled")
 	}
 	if environment != "development" && environment != "test" {
 		if cfg.MariaDBPassword == "" {

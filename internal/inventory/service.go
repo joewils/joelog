@@ -43,14 +43,14 @@ const (
 )
 
 type LicenseInput struct {
-	DisplayName     string
-	LicenseNumber   string
-	LicenseType     LicenseType
-	ExpirationDate  string
-	PremisesAddress string
-	City            string
-	StateCode       string
-	PostalCode      string
+	DisplayName     string      `json:"display_name"`
+	LicenseNumber   string      `json:"license_number,omitempty"`
+	LicenseType     LicenseType `json:"license_type"`
+	ExpirationDate  string      `json:"expiration_date,omitempty"`
+	PremisesAddress string      `json:"premises_address,omitempty"`
+	City            string      `json:"city,omitempty"`
+	StateCode       string      `json:"state_code,omitempty"`
+	PostalCode      string      `json:"postal_code,omitempty"`
 }
 
 type License struct {
@@ -68,9 +68,9 @@ type License struct {
 }
 
 type BookInput struct {
-	LicenseID   string
-	DisplayName string
-	Category    BookCategory
+	LicenseID   string       `json:"license_id"`
+	DisplayName string       `json:"display_name"`
+	Category    BookCategory `json:"category"`
 }
 
 type BoundBook struct {
@@ -127,11 +127,11 @@ func (service *Service) CreateLicense(ctx context.Context, input LicenseInput) (
 		StateCode:       normalized.StateCode,
 		PostalCode:      normalized.PostalCode,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return License{}, fmt.Errorf("begin license creation: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO licenses (
 			organization_id, id, display_name, license_number, license_type, expiration_date,
@@ -156,7 +156,7 @@ func (service *Service) CreateLicense(ctx context.Context, input LicenseInput) (
 	}); err != nil {
 		return License{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return License{}, fmt.Errorf("commit license creation: %w", err)
 	}
 	return license, nil
@@ -175,11 +175,11 @@ func (service *Service) CreateBook(ctx context.Context, input BookInput) (BoundB
 		return BoundBook{}, fmt.Errorf("generate bound book ID: %w", err)
 	}
 	book := BoundBook{ID: id.String(), LicenseID: licenseID, DisplayName: displayName, Category: category, Status: "active", NextRecordNumber: 1}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return BoundBook{}, fmt.Errorf("begin bound book creation: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var licenseExists int
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM licenses WHERE organization_id = ? AND id = ?)`, service.store.OrganizationID(), licenseID).Scan(&licenseExists); err != nil {
 		return BoundBook{}, fmt.Errorf("check bound book license: %w", err)
@@ -211,7 +211,7 @@ func (service *Service) CreateBook(ctx context.Context, input BookInput) (BoundB
 	}); err != nil {
 		return BoundBook{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return BoundBook{}, fmt.Errorf("commit bound book creation: %w", err)
 	}
 	return book, nil
@@ -234,11 +234,11 @@ func (service *Service) BootstrapPersonalCollection(ctx context.Context) (Licens
 		ID: bookID.String(), LicenseID: license.ID, DisplayName: "Personal Firearms",
 		Category: BookMixed, Status: "active", NextRecordNumber: 1,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return License{}, BoundBook{}, fmt.Errorf("begin personal collection bootstrap: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO licenses (organization_id, id, display_name, license_type, created_by_user_id)
 		VALUES (?, ?, ?, ?, ?)
@@ -276,7 +276,7 @@ func (service *Service) BootstrapPersonalCollection(ctx context.Context) (Licens
 	}); err != nil {
 		return License{}, BoundBook{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return License{}, BoundBook{}, fmt.Errorf("commit personal collection bootstrap: %w", err)
 	}
 	return license, book, nil

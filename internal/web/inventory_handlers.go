@@ -306,7 +306,7 @@ func (handlers *authHandlers) renderContacts(response http.ResponseWriter, reque
 	}
 	organization := currentOrganization(request.Context())
 	handlers.render(response, status, "contacts", contactsPageData{
-		OrganizationName: organization.DisplayName, CSRFToken: token,
+		OrganizationName: organization.Label(), CSRFToken: token,
 		CanWrite: organizations.Role(organization.Role).CanWriteInventory(), Contacts: contacts,
 		Error: message, Input: input,
 	})
@@ -367,7 +367,7 @@ func (handlers *authHandlers) renderInventory(response http.ResponseWriter, requ
 	}
 	organization := currentOrganization(request.Context())
 	data := inventoryPageData{
-		OrganizationName: organization.DisplayName, CSRFToken: token,
+		OrganizationName: organization.Label(), CSRFToken: token,
 		CanWrite: role.CanWriteInventory(), CanViewLocations: role.CanViewLocations(), Books: flattenBooks(licenses),
 		Contacts: contacts, Locations: locations, ManagedValues: managedValues, Page: page, Query: query,
 		Error: message, Input: input, InputPrice: formatMoneyInput(input.PurchasePriceCents),
@@ -440,7 +440,7 @@ func (handlers *authHandlers) renderRecord(response http.ResponseWriter, request
 	organization := currentOrganization(request.Context())
 	plan := entitlements.ForPlan(organization.Plan)
 	handlers.render(response, status, "record", recordPageData{
-		OrganizationName: organization.DisplayName, CSRFToken: token,
+		OrganizationName: organization.Label(), CSRFToken: token,
 		CanWrite: role.CanWriteInventory(), CanViewLocations: role.CanViewLocations(), CanReportIncident: role.CanReportPossessionIncident(), Record: record,
 		CanUploadDocuments: role.CanWriteInventory() && plan.CanUploadDocuments,
 		History:            history, Possession: possession, PossessionHistory: possessionHistory, Locations: locations,
@@ -609,7 +609,7 @@ func (handlers *authHandlers) renderInventorySetup(response http.ResponseWriter,
 	}
 	organization := currentOrganization(request.Context())
 	handlers.render(response, status, "inventory-setup", inventorySetupPageData{
-		OrganizationName: organization.DisplayName,
+		OrganizationName: organization.Label(),
 		CSRFToken:        token,
 		CanWrite:         organizations.Role(organization.Role).CanWriteInventory(),
 		Licenses:         licenses,

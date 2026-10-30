@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 type ContactType string
@@ -19,16 +20,16 @@ const (
 )
 
 type ContactInput struct {
-	ContactType       ContactType
-	DisplayName       string
-	FFLNumber         string
-	FFLExpirationDate string
-	AddressLine1      string
-	AddressLine2      string
-	City              string
-	StateCode         string
-	PostalCode        string
-	CountryCode       string
+	ContactType       ContactType `json:"contact_type"`
+	DisplayName       string      `json:"display_name"`
+	FFLNumber         string      `json:"ffl_number,omitempty"`
+	FFLExpirationDate string      `json:"ffl_expiration_date,omitempty"`
+	AddressLine1      string      `json:"address_line1"`
+	AddressLine2      string      `json:"address_line2,omitempty"`
+	City              string      `json:"city"`
+	StateCode         string      `json:"state_code"`
+	PostalCode        string      `json:"postal_code"`
+	CountryCode       string      `json:"country_code,omitempty"`
 }
 
 type Contact struct {
@@ -66,11 +67,11 @@ func (service *Service) CreateContact(ctx context.Context, input ContactInput) (
 		City: normalized.City, StateCode: normalized.StateCode, PostalCode: normalized.PostalCode,
 		CountryCode: normalized.CountryCode,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Contact{}, fmt.Errorf("begin contact creation: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO contacts (
 			organization_id, id, contact_type, display_name, ffl_number, ffl_expiration_date,
@@ -97,21 +98,25 @@ func (service *Service) CreateContact(ctx context.Context, input ContactInput) (
 	}); err != nil {
 		return Contact{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Contact{}, fmt.Errorf("commit contact creation: %w", err)
 	}
 	contact.FFLStatus = service.fflStatus(contact.FFLExpirationDate)
 	return contact, nil
 }
 
-func (service *Service) ListContacts(ctx context.Context) ([]Contact, error) {
-	rows, err := service.store.DB().QueryContext(ctx, `
+func (service *Service) ListContacts(ctx context.Context, pages ...platformdb.Page) ([]Contact, error) {
+	query, err := platformdb.PageQuery(`
 		SELECT id, contact_type, display_name, COALESCE(ffl_number, ''), COALESCE(ffl_expiration_date, ''),
 		       address_line1, COALESCE(address_line2, ''), city, state_code, postal_code, country_code, created_at
 		FROM contacts
 		WHERE organization_id = ?
 		ORDER BY display_name COLLATE utf8mb4_unicode_ci, id
-	`, service.store.OrganizationID())
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := service.store.DB().QueryContext(ctx, query, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list contacts: %w", err)
 	}

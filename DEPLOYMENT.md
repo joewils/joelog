@@ -37,6 +37,25 @@ Do not retain SQLite as a production fallback or silently use rollback-journal
 mode. That would create a second persistence architecture with different locking
 and failure behavior.
 
+## Headless MCP
+
+The headless endpoint and its write/sensitive-form capabilities are independently
+opt-in: `MCP_ENABLED`, `MCP_MUTATIONS_ENABLED`, and
+`MCP_SENSITIVE_FORMS_ENABLED` all default to false. Apply MariaDB migrations
+`00006`-`00009` through controlled deployment before enabling MCP. Configure one
+registered OAuth/PKCE client, preserve the canonical HTTPS Host through proxies,
+and retain the persistent form/outbox encryption key. SMTP invitation delivery
+runs as a lifecycle-managed retry worker; queued reports are processed explicitly
+with `report_generate`.
+
+Before serving a restored database, run
+`bin/joeffl-admin revoke-mcp-grants --confirm "Restored database validation"`
+against that environment to invalidate restored grants, credentials,
+confirmations and transfer tickets. Keep MCP disabled until the independent
+security/legal gates, restore drill and target-client pilot pass. See
+[MCP setup and operations](docs/headless-mcp.md) for scopes, limits, artifact
+routes, worker behavior, revocation and rollback.
+
 ## Target architecture
 
 ```text

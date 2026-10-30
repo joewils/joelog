@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 var (
@@ -26,17 +27,17 @@ const (
 )
 
 type LocationInput struct {
-	ParentID     string
-	Name         string
-	Kind         LocationKind
-	AddressLine1 string
-	AddressLine2 string
-	City         string
-	StateCode    string
-	PostalCode   string
-	CountryCode  string
-	LicenseID    string
-	ContactID    string
+	ParentID     string       `json:"parent_id,omitempty"`
+	Name         string       `json:"name"`
+	Kind         LocationKind `json:"kind"`
+	AddressLine1 string       `json:"address_line1,omitempty"`
+	AddressLine2 string       `json:"address_line2,omitempty"`
+	City         string       `json:"city,omitempty"`
+	StateCode    string       `json:"state_code,omitempty"`
+	PostalCode   string       `json:"postal_code,omitempty"`
+	CountryCode  string       `json:"country_code,omitempty"`
+	LicenseID    string       `json:"license_id,omitempty"`
+	ContactID    string       `json:"contact_id,omitempty"`
 }
 
 type StorageLocation struct {
@@ -77,11 +78,11 @@ func (service *Service) CreateLocation(ctx context.Context, input LocationInput)
 		CountryCode: normalized.CountryCode, LicenseID: normalized.LicenseID, ContactID: normalized.ContactID,
 		Active: true,
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return StorageLocation{}, fmt.Errorf("begin storage location creation: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if normalized.ParentID != "" {
 		depth, err := activeLocationDepth(ctx, tx, service.store.OrganizationID(), normalized.ParentID)
 		if err != nil {
@@ -132,7 +133,7 @@ func (service *Service) CreateLocation(ctx context.Context, input LocationInput)
 	}); err != nil {
 		return StorageLocation{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return StorageLocation{}, fmt.Errorf("commit storage location creation: %w", err)
 	}
 	locations, err := service.ListLocations(ctx, true)
@@ -156,7 +157,7 @@ func (service *Service) ListLocations(ctx context.Context, includeInactive bool)
 	if includeInactive {
 		activeClause = ""
 	}
-	rows, err := service.store.DB().QueryContext(ctx, `
+	rows, err := platformdb.Executor(ctx, service.store.DB()).QueryContext(ctx, `
 		SELECT id, COALESCE(parent_id, ''), name, location_kind,
 		       COALESCE(address_line1, ''), COALESCE(address_line2, ''), COALESCE(city, ''),
 		       COALESCE(state_code, ''), COALESCE(postal_code, ''), COALESCE(country_code, ''),
@@ -217,11 +218,11 @@ func (service *Service) UpdateLocation(ctx context.Context, locationID string, i
 	if err != nil {
 		return StorageLocation{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return StorageLocation{}, fmt.Errorf("begin storage location update: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	current, err := loadLocation(ctx, tx, service.store.OrganizationID(), locationID, true)
 	if err != nil {
 		return StorageLocation{}, err
@@ -264,7 +265,7 @@ func (service *Service) UpdateLocation(ctx context.Context, locationID string, i
 	}); err != nil {
 		return StorageLocation{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return StorageLocation{}, fmt.Errorf("commit storage location update: %w", err)
 	}
 	locations, err := service.ListLocations(ctx, true)
@@ -287,11 +288,11 @@ func (service *Service) DeactivateLocation(ctx context.Context, locationID strin
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin storage location deactivation: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if exists, err := rowExists(ctx, tx, `SELECT 1 FROM storage_locations WHERE organization_id = ? AND id = ? AND active = 1`, service.store.OrganizationID(), locationID); err != nil {
 		return err
 	} else if !exists {
@@ -316,7 +317,7 @@ func (service *Service) DeactivateLocation(ctx context.Context, locationID strin
 	if err := service.appendAudit(ctx, tx, "storage_location.deactivated", "storage_location", locationID, map[string]any{}); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return fmt.Errorf("commit storage location deactivation: %w", err)
 	}
 	return nil

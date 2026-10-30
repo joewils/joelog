@@ -244,7 +244,7 @@ func (handlers *authHandlers) showInspection(response http.ResponseWriter, reque
 		http.Error(response, "create inspection service", http.StatusInternalServerError)
 		return
 	}
-	data := inspectionPageData{OrganizationName: currentOrganization(request.Context()).DisplayName, Scan: request.URL.Query().Get("scan")}
+	data := inspectionPageData{OrganizationName: currentOrganization(request.Context()).Label(), Scan: request.URL.Query().Get("scan")}
 	data.Records, err = service.InspectorInventory(request.Context())
 	if err == nil && data.Scan != "" {
 		var found reports.InspectorRecord
@@ -286,7 +286,7 @@ func (handlers *authHandlers) renderAudits(response http.ResponseWriter, request
 		return
 	}
 	organization := currentOrganization(request.Context())
-	handlers.render(response, status, "audits", auditsPageData{OrganizationName: organization.DisplayName, CSRFToken: token,
+	handlers.render(response, status, "audits", auditsPageData{OrganizationName: organization.Label(), CSRFToken: token,
 		CanWrite: organizations.Role(organization.Role).CanWriteInventory(), Books: flattenBooks(licenses), Audits: audits, Error: message})
 }
 
@@ -307,7 +307,7 @@ func (handlers *authHandlers) renderAudit(response http.ResponseWriter, request 
 		return
 	}
 	organization := currentOrganization(request.Context())
-	handlers.render(response, status, "audit-detail", auditDetailPageData{OrganizationName: organization.DisplayName,
+	handlers.render(response, status, "audit-detail", auditDetailPageData{OrganizationName: organization.Label(),
 		CSRFToken: token, CanWrite: organizations.Role(organization.Role).CanWriteInventory(), Audit: audit, Error: message})
 }
 
@@ -351,7 +351,7 @@ func (handlers *authHandlers) renderReports(response http.ResponseWriter, reques
 	}
 	organization := currentOrganization(request.Context())
 	plan := entitlements.ForPlan(organization.Plan)
-	handlers.render(response, status, "reports", reportsPageData{OrganizationName: organization.DisplayName, OrganizationID: organization.ID,
+	handlers.render(response, status, "reports", reportsPageData{OrganizationName: organization.Label(), OrganizationID: organization.ID,
 		CSRFToken: token, Books: flattenBooks(licenses), Runs: runs, Grants: grants, Inspectors: inspectors,
 		CanGeneratePaidReports: plan.CanGeneratePDFReports, Error: message})
 }

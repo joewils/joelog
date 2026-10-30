@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/entitlements"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 var (
@@ -21,38 +23,40 @@ var (
 )
 
 type AcquisitionInput struct {
-	BookID               string
-	InitialLocationID    string
-	SerialNumber         string
-	Manufacturer         string
-	Importer             string
-	Model                string
-	Caliber              string
-	FirearmType          string
-	AcquisitionDate      string
-	AcquisitionContactID string
-	PurchasePriceCents   *int64
+	BookID               string `json:"book_id"`
+	InitialLocationID    string `json:"initial_location_id,omitempty"`
+	SerialNumber         string `json:"serial_number"`
+	Manufacturer         string `json:"manufacturer"`
+	Importer             string `json:"importer,omitempty"`
+	Model                string `json:"model"`
+	Caliber              string `json:"caliber"`
+	FirearmType          string `json:"firearm_type"`
+	AcquisitionDate      string `json:"acquisition_date"`
+	AcquisitionContactID string `json:"acquisition_contact_id"`
+	PurchasePriceCents   *int64 `json:"purchase_price_cents,omitempty"`
 }
 
 type DispositionInput struct {
-	RecordID             string
-	DispositionDate      string
-	DispositionContactID string
-	SalePriceCents       *int64
+	ExpectedVersion      int64  `json:"expected_version"`
+	RecordID             string `json:"record_id"`
+	DispositionDate      string `json:"disposition_date"`
+	DispositionContactID string `json:"disposition_contact_id"`
+	SalePriceCents       *int64 `json:"sale_price_cents,omitempty"`
 }
 
 type CorrectionInput struct {
-	RecordID             string
-	Reason               string
-	SerialNumber         string
-	Manufacturer         string
-	Importer             string
-	Model                string
-	Caliber              string
-	FirearmType          string
-	AcquisitionDate      string
-	AcquisitionContactID string
-	PurchasePriceCents   *int64
+	ExpectedVersion      int64  `json:"expected_version"`
+	RecordID             string `json:"record_id"`
+	Reason               string `json:"reason"`
+	SerialNumber         string `json:"serial_number"`
+	Manufacturer         string `json:"manufacturer"`
+	Importer             string `json:"importer,omitempty"`
+	Model                string `json:"model"`
+	Caliber              string `json:"caliber"`
+	FirearmType          string `json:"firearm_type"`
+	AcquisitionDate      string `json:"acquisition_date"`
+	AcquisitionContactID string `json:"acquisition_contact_id"`
+	PurchasePriceCents   *int64 `json:"purchase_price_cents,omitempty"`
 }
 
 type Record struct {
@@ -93,6 +97,14 @@ type RecordVersion struct {
 	CreatedByUserID   string
 }
 
+type RecordHistoryPage struct {
+	Records    []RecordVersion
+	Page       int
+	PageSize   int
+	TotalItems int
+	TotalPages int
+}
+
 func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Record, error) {
 	if !service.role.CanWriteInventory() {
 		return Record{}, ErrForbidden
@@ -105,11 +117,11 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 	if err != nil {
 		return Record{}, fmt.Errorf("generate firearm record ID: %w", err)
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin acquisition: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	plan, err := entitlements.LoadForUpdate(ctx, tx, service.store.OrganizationID(), service.now())
 	if err != nil {
 		return Record{}, err
@@ -193,7 +205,7 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 	}); err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Record{}, fmt.Errorf("commit acquisition: %w", err)
 	}
 	return service.RecordByID(ctx, recordID.String())
@@ -207,17 +219,20 @@ func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Re
 	if err != nil {
 		return Record{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin disposition: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if err := lockFirearmRecord(ctx, tx, service.store.OrganizationID(), recordID); err != nil {
 		return Record{}, err
 	}
 	current, err := loadCurrentRecord(ctx, tx, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return Record{}, err
+	}
+	if input.ExpectedVersion > 0 && current.Version != input.ExpectedVersion {
+		return Record{}, ErrInventoryConflict
 	}
 	if current.Status == "disposed" {
 		return Record{}, ErrAlreadyDisposed
@@ -265,7 +280,7 @@ func (service *Service) Dispose(ctx context.Context, input DispositionInput) (Re
 	}); err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Record{}, fmt.Errorf("commit disposition: %w", err)
 	}
 	return service.RecordByID(ctx, recordID)
@@ -279,17 +294,20 @@ func (service *Service) Correct(ctx context.Context, input CorrectionInput) (Rec
 	if err != nil {
 		return Record{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin firearm correction: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if err := lockFirearmRecord(ctx, tx, service.store.OrganizationID(), recordID); err != nil {
 		return Record{}, err
 	}
 	current, err := loadCurrentRecord(ctx, tx, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return Record{}, err
+	}
+	if input.ExpectedVersion > 0 && current.Version != input.ExpectedVersion {
+		return Record{}, ErrInventoryConflict
 	}
 	if current.Status == "disposed" && dateBefore(current.DispositionDate, normalized.AcquisitionDate) {
 		return Record{}, errors.New("acquisition date must not follow disposition date")
@@ -326,7 +344,7 @@ func (service *Service) Correct(ctx context.Context, input CorrectionInput) (Rec
 	}); err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Record{}, fmt.Errorf("commit firearm correction: %w", err)
 	}
 	return service.RecordByID(ctx, recordID)
@@ -348,7 +366,7 @@ func (service *Service) RecordByID(ctx context.Context, recordID string) (Record
 	if err != nil {
 		return Record{}, err
 	}
-	record, err := loadCurrentRecord(ctx, service.store.DB(), service.store.OrganizationID(), recordID)
+	record, err := loadCurrentRecord(ctx, platformdb.Executor(ctx, service.store.DB()), service.store.OrganizationID(), recordID)
 	if err != nil {
 		return Record{}, err
 	}
@@ -387,6 +405,64 @@ func (service *Service) RecordHistory(ctx context.Context, recordID string) ([]R
 		service.redactPossessionRecord(&history[index].Record)
 	}
 	return history, nil
+}
+
+// RecordHistoryPage returns a stable, bounded version-history page. MCP uses
+// this method rather than loading an unbounded history slice and truncating it.
+func (service *Service) RecordHistoryPage(ctx context.Context, recordID string, page, pageSize int) (RecordHistoryPage, error) {
+	recordID, err := canonicalUUID(recordID, "firearm record ID")
+	if err != nil {
+		return RecordHistoryPage{}, err
+	}
+	if page == 0 {
+		page = 1
+	}
+	if page < 1 {
+		return RecordHistoryPage{}, errors.New("history page must be at least one")
+	}
+	if pageSize == 0 {
+		pageSize = 25
+	}
+	if pageSize < 1 || pageSize > 100 {
+		return RecordHistoryPage{}, errors.New("history page size must be between 1 and 100")
+	}
+
+	var total int
+	if err := service.store.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM firearm_record_versions
+		WHERE organization_id = ? AND firearm_id = ?
+	`, service.store.OrganizationID(), recordID).Scan(&total); err != nil {
+		return RecordHistoryPage{}, fmt.Errorf("count firearm history: %w", err)
+	}
+	if total == 0 {
+		return RecordHistoryPage{}, ErrRecordNotFound
+	}
+	rows, err := service.store.DB().QueryContext(ctx, recordSelect+`
+		WHERE records.organization_id = ? AND records.id = ?
+		ORDER BY versions.version DESC
+		LIMIT ? OFFSET ?
+	`, service.store.OrganizationID(), recordID, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return RecordHistoryPage{}, fmt.Errorf("query bounded firearm history: %w", err)
+	}
+	defer rows.Close()
+	versions := make([]RecordVersion, 0, pageSize)
+	for rows.Next() {
+		var version RecordVersion
+		if err := scanRecord(rows, &version.Record, &version.SupersedesVersion, &version.CreatedByUserID); err != nil {
+			return RecordHistoryPage{}, fmt.Errorf("scan bounded firearm history: %w", err)
+		}
+		service.redactPossessionRecord(&version.Record)
+		versions = append(versions, version)
+	}
+	if err := rows.Err(); err != nil {
+		return RecordHistoryPage{}, fmt.Errorf("iterate bounded firearm history: %w", err)
+	}
+	totalPages := int(math.Ceil(float64(total) / float64(pageSize)))
+	return RecordHistoryPage{
+		Records: versions, Page: page, PageSize: pageSize, TotalItems: total, TotalPages: totalPages,
+	}, nil
 }
 
 func (service *Service) redactPossessionRecord(record *Record) {

@@ -18,6 +18,12 @@ import (
 func TestSuspendUserRevokesSessionsAndAppendsAudit(t *testing.T) {
 	manager, service, actorID := administrationFixture(t)
 	targetID := insertAdministrationUser(t, manager, "target@example.com")
+	if _, err := manager.Control().Exec(`INSERT INTO mcp_oauth_grants
+		(id, user_id, client_id, client_name, scopes, organization_ids, created_at, expires_at)
+		VALUES (?, ?, 'test-client', 'Test Client', 'identity:read', '[]', UNIX_TIMESTAMP(), UNIX_TIMESTAMP() + 3600)`,
+		uuid.NewString(), targetID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := manager.Control().Exec(`
 		INSERT INTO sessions (id, user_id, token_digest, audience_host, expires_at, created_at)
 		VALUES (?, ?, ?, 'localhost', UNIX_TIMESTAMP() + 3600, UNIX_TIMESTAMP())
@@ -43,6 +49,10 @@ func TestSuspendUserRevokesSessionsAndAppendsAudit(t *testing.T) {
 	if status != "suspended" || version != 2 || activeSessions != 0 {
 		t.Fatalf("unexpected suspension state: status=%s version=%d active_sessions=%d", status, version, activeSessions)
 	}
+	var activeDelegations int
+	if err := manager.Control().QueryRow(`SELECT COUNT(*) FROM mcp_oauth_grants WHERE user_id = ? AND revoked_at IS NULL`, targetID).Scan(&activeDelegations); err != nil || activeDelegations != 0 {
+		t.Fatalf("suspension retained active delegated credentials: %d %v", activeDelegations, err)
+	}
 	if count, err := service.VerifyAudit(context.Background()); err != nil || count != 2 {
 		t.Fatalf("verify platform audit: count=%d error=%v", count, err)
 	}
@@ -50,6 +60,14 @@ func TestSuspendUserRevokesSessionsAndAppendsAudit(t *testing.T) {
 		UserID: targetID, ExpectedVersion: 1, Reason: "stale request",
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected conflict for stale suspension, got %v", err)
+	}
+	if err := service.ReactivateUser(context.Background(), Actor{UserID: actorID, Role: RoleSuperuser}, SuspendUserInput{
+		UserID: targetID, ExpectedVersion: 2, Reason: "Account recovered", RequestID: "request-reactivate",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Control().QueryRow(`SELECT COUNT(*) FROM mcp_oauth_grants WHERE user_id = ? AND revoked_at IS NULL`, targetID).Scan(&activeDelegations); err != nil || activeDelegations != 0 {
+		t.Fatalf("reactivation resurrected delegated credentials: %d %v", activeDelegations, err)
 	}
 }
 

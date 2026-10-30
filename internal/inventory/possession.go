@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 var (
@@ -93,18 +94,18 @@ type PossessionEvent struct {
 }
 
 type ChangePossessionInput struct {
-	RecordID           string
-	ExpectedVersion    int64
-	Status             PossessionStatus
-	LocationID         string
-	CustodianContactID string
-	EffectiveAt        time.Time
-	Notes              string
+	RecordID           string           `json:"record_id"`
+	ExpectedVersion    int64            `json:"expected_version"`
+	Status             PossessionStatus `json:"status"`
+	LocationID         string           `json:"location_id,omitempty"`
+	CustodianContactID string           `json:"custodian_contact_id,omitempty"`
+	EffectiveAt        time.Time        `json:"effective_at"`
+	Notes              string           `json:"notes,omitempty"`
 }
 
 type CorrectPossessionInput struct {
 	ChangePossessionInput
-	CorrectsEventID string
+	CorrectsEventID string `json:"corrects_event_id"`
 }
 
 func (service *Service) CurrentPossession(ctx context.Context, recordID string) (PossessionState, error) {
@@ -115,10 +116,10 @@ func (service *Service) CurrentPossession(ctx context.Context, recordID string) 
 	if err != nil {
 		return PossessionState{}, err
 	}
-	return loadPossessionState(ctx, service.store.DB(), service.store.OrganizationID(), recordID)
+	return loadPossessionState(ctx, platformdb.Executor(ctx, service.store.DB()), service.store.OrganizationID(), recordID)
 }
 
-func (service *Service) PossessionHistory(ctx context.Context, recordID string) ([]PossessionEvent, error) {
+func (service *Service) PossessionHistory(ctx context.Context, recordID string, pages ...platformdb.Page) ([]PossessionEvent, error) {
 	if !service.role.CanViewLocations() {
 		return nil, ErrForbidden
 	}
@@ -126,10 +127,14 @@ func (service *Service) PossessionHistory(ctx context.Context, recordID string) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := service.store.DB().QueryContext(ctx, possessionEventSelect+`
+	query, err := platformdb.PageQuery(possessionEventSelect+`
 		WHERE events.organization_id = ? AND events.firearm_id = ?
 		ORDER BY events.effective_at DESC, events.recorded_at DESC, events.id DESC
-	`, service.store.OrganizationID(), recordID)
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := service.store.DB().QueryContext(ctx, query, service.store.OrganizationID(), recordID)
 	if err != nil {
 		return nil, fmt.Errorf("query possession history: %w", err)
 	}
@@ -298,11 +303,11 @@ func (service *Service) applyPossessionChange(ctx context.Context, input ChangeP
 	if err != nil {
 		return PossessionState{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return PossessionState{}, fmt.Errorf("begin possession change: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if err := lockPossessionState(ctx, tx, service.store.OrganizationID(), normalized.RecordID); err != nil {
 		return PossessionState{}, err
 	}
@@ -393,7 +398,7 @@ func (service *Service) applyPossessionChange(ctx context.Context, input ChangeP
 	}); err != nil {
 		return PossessionState{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return PossessionState{}, fmt.Errorf("commit possession change: %w", err)
 	}
 	return service.CurrentPossession(ctx, normalized.RecordID)

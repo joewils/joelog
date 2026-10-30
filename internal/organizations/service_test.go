@@ -112,6 +112,58 @@ func TestForUserRequiresExactActiveMembership(t *testing.T) {
 	}
 }
 
+func TestListForUserPageUsesStableBoundedPagination(t *testing.T) {
+	manager := openTestManager(t)
+	users := identity.NewRepository(manager.Control())
+	owner, err := users.CreateUser(context.Background(), identity.CreateUserInput{Email: "page-owner@example.com", DisplayName: "Page Owner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	service := NewService(manager.Control(), manager)
+	organizationIDs := make(map[string]string, 3)
+	for _, entry := range []struct{ slug, name string }{
+		{"page-bravo", "Bravo"}, {"page-alpha", "Alpha"}, {"page-charlie", "Charlie"},
+	} {
+		organization, err := service.Create(context.Background(), CreateInput{
+			OwnerUserID: owner.ID, Slug: entry.slug, DisplayName: entry.name,
+		})
+		if err != nil {
+			t.Fatalf("create organization %q: %v", entry.slug, err)
+		}
+		organizationIDs[entry.name] = organization.ID
+	}
+
+	first, err := service.ListForUserPage(context.Background(), owner.ID, 0, 2)
+	if err != nil {
+		t.Fatalf("list first page: %v", err)
+	}
+	if first.Page != 1 || first.PageSize != 2 || first.TotalItems != 3 || first.TotalPages != 2 ||
+		len(first.Organizations) != 2 || first.Organizations[0].DisplayName != "Alpha" ||
+		first.Organizations[1].DisplayName != "Bravo" {
+		t.Fatalf("unexpected first organization page: %#v", first)
+	}
+	second, err := service.ListForUserPage(context.Background(), owner.ID, 2, 2)
+	if err != nil {
+		t.Fatalf("list second page: %v", err)
+	}
+	if len(second.Organizations) != 1 || second.Organizations[0].DisplayName != "Charlie" {
+		t.Fatalf("unexpected second organization page: %#v", second)
+	}
+	if _, err := service.ListForUserPage(context.Background(), owner.ID, 1, 101); err == nil {
+		t.Fatal("expected an over-limit page size to be rejected")
+	}
+
+	restricted, err := service.ListForUserPageRestricted(context.Background(), owner.ID,
+		[]string{organizationIDs["Charlie"], organizationIDs["Bravo"]}, 1, 1)
+	if err != nil {
+		t.Fatalf("list only granted organizations: %v", err)
+	}
+	if restricted.TotalItems != 2 || len(restricted.Organizations) != 1 ||
+		restricted.Organizations[0].DisplayName != "Bravo" {
+		t.Fatalf("ungranted collections affected restricted pagination: %#v", restricted)
+	}
+}
+
 func TestCreateMarksOrganizationFailedWhenProvisioningFails(t *testing.T) {
 	manager := openTestManager(t)
 	users := identity.NewRepository(manager.Control())

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/joewils/joeffl/internal/entitlements"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 	"image"
 	"image/draw"
 	"image/png"
@@ -139,11 +140,11 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 		return ReportRun{}, err
 	}
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return ReportRun{}, fmt.Errorf("begin report request: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	plan, err := entitlements.LoadForUpdate(ctx, tx, service.store.OrganizationID(), service.now())
 	if err != nil {
 		return ReportRun{}, err
@@ -190,7 +191,7 @@ func (service *Service) requestReport(ctx context.Context, reportKind, bookID, f
 	}); err != nil {
 		return ReportRun{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return ReportRun{}, fmt.Errorf("commit report request: %w", err)
 	}
 	return ReportRun{ID: reportID, ReportKind: reportKind, Format: format, FormatVersion: formatVersion,
@@ -236,18 +237,19 @@ func (service *Service) ProcessReport(ctx context.Context, reportID string) (Rep
 		}
 	}
 	if err != nil {
-		service.failReport(ctx, run.ID, err)
-		return ReportArtifact{}, err
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return ReportArtifact{}, errors.Join(err, service.failReport(cleanup, run.ID, err))
 	}
 	digest := sha256.Sum256(content)
 	filename := run.ReportKind + "-" + run.BookID + "." + extension
 	completedAt := service.now().UTC().Format(time.RFC3339Nano)
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return ReportArtifact{}, fmt.Errorf("begin report completion: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	result, err := tx.ExecContext(ctx, `
 		UPDATE report_runs
 		SET status = 'completed', completed_at = ?, row_count = ?, content_type = ?, filename = ?, content = ?, content_sha256 = ?
@@ -277,18 +279,18 @@ func (service *Service) ProcessReport(ctx context.Context, reportID string) (Rep
 	}); err != nil {
 		return ReportArtifact{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return ReportArtifact{}, fmt.Errorf("commit report completion: %w", err)
 	}
 	run.Status, run.CompletedAt, run.RowCount, run.Filename = "completed", completedAt, rowCount, filename
 	return ReportArtifact{ReportRun: run, ContentType: contentType, Content: content, SHA256: digest[:]}, nil
 }
 
-func (service *Service) ListReports(ctx context.Context) ([]ReportRun, error) {
+func (service *Service) ListReports(ctx context.Context, pages ...platformdb.Page) ([]ReportRun, error) {
 	if !service.canManageReports() {
 		return nil, ErrForbidden
 	}
-	rows, err := service.store.DB().QueryContext(ctx, `
+	query, err := platformdb.PageQuery(`
 		SELECT reports.id, reports.report_kind, reports.format, reports.format_version,
 		       reports.book_id, books.display_name, reports.status, reports.requested_at,
 		       COALESCE(reports.completed_at, ''), COALESCE(reports.row_count, 0),
@@ -299,7 +301,11 @@ func (service *Service) ListReports(ctx context.Context) ([]ReportRun, error) {
 		 AND books.id = reports.book_id
 		WHERE reports.organization_id = ?
 		ORDER BY reports.requested_at DESC, reports.id DESC
-	`, service.store.OrganizationID())
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := service.store.DB().QueryContext(ctx, query, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list reports: %w", err)
 	}
@@ -351,11 +357,11 @@ func (service *Service) ReportArtifactByID(ctx context.Context, reportID string)
 
 func (service *Service) claimReport(ctx context.Context, reportID string) (ReportRun, error) {
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return ReportRun{}, fmt.Errorf("begin report claim: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	startedAt := service.now().UTC().Format(time.RFC3339Nano)
 	var run ReportRun
 	err = tx.QueryRowContext(ctx, `
@@ -401,40 +407,40 @@ func (service *Service) claimReport(ctx context.Context, reportID string) (Repor
 	} else if affected != 1 {
 		return ReportRun{}, errors.New("report job is no longer pending")
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return ReportRun{}, fmt.Errorf("commit report claim: %w", err)
 	}
 	run.Status = "running"
 	return run, nil
 }
 
-func (service *Service) failReport(ctx context.Context, reportID string, failure error) {
+func (service *Service) failReport(ctx context.Context, reportID string, failure error) error {
 	completedAt := service.now().UTC().Format(time.RFC3339Nano)
 	message := failure.Error()
 	if len(message) > 1000 {
 		message = message[:1000]
 	}
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
-		return
+		return fmt.Errorf("begin report failure recording: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	organizationID := service.store.OrganizationID()
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE report_runs
 		SET status = 'failed', completed_at = ?, last_error = ?
 		WHERE organization_id = ? AND id = ? AND status = 'running'
 	`, completedAt, message, organizationID, reportID); err != nil {
-		return
+		return fmt.Errorf("record report failure: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE jobs
 		SET status = 'failed', completed_at = ?, last_error = ?, updated_at = ?
 		WHERE organization_id = ? AND id = ? AND status = 'running'
 	`, completedAt, message, completedAt, organizationID, reportID); err != nil {
-		return
+		return fmt.Errorf("record report job failure: %w", err)
 	}
-	_ = tx.Commit()
+	return commit()
 }
 
 func (service *Service) loadBoundBookExport(ctx context.Context, bookID string) (BoundBookExport, error) {

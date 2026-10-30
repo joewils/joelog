@@ -602,6 +602,19 @@ func TestOrganizationOwnerCannotManageAnotherOrganization(t *testing.T) {
 }
 
 func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
+	return authenticatedTestServerWithMCP(t, secureCookies, false)
+}
+
+func authenticatedMCPTestServer(t *testing.T) authenticatedBrowserServer {
+	t.Helper()
+	server, ok := authenticatedTestServerWithMCP(t, false, true).(authenticatedBrowserServer)
+	if !ok {
+		t.Fatal("expected MCP test server to expose its database manager")
+	}
+	return server
+}
+
+func authenticatedTestServerWithMCP(t *testing.T, secureCookies, mcpEnabled bool) http.Handler {
 	t.Helper()
 	manager := dbtest.OpenMariaDB(t)
 	authService, err := identity.NewAuthService(manager.Control())
@@ -612,7 +625,7 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 	if err != nil {
 		t.Fatalf("create test object store: %v", err)
 	}
-	return authenticatedBrowserServer{Handler: NewServer(Dependencies{
+	dependencies := Dependencies{
 		HealthChecker:   manager,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:            authService,
@@ -624,7 +637,15 @@ func authenticatedTestServer(t *testing.T, secureCookies bool) http.Handler {
 		Form4473Key:     []byte("0123456789abcdef0123456789abcdef"),
 		ExposeDevTokens: true,
 		SecureCookies:   secureCookies,
-	}), manager: manager}
+	}
+	if mcpEnabled {
+		dependencies.ControlDB = manager.Control()
+		dependencies.MCPEnabled = true
+		dependencies.MCPClientID = "test-client"
+		dependencies.MCPClientName = "Test MCP Client"
+		dependencies.MCPRedirectURI = "http://127.0.0.1:8765/callback"
+	}
+	return authenticatedBrowserServer{Handler: NewServer(dependencies), manager: manager}
 }
 
 type authenticatedBrowserServer struct {

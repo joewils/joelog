@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/entitlements"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 type TenantProvisioner interface {
@@ -30,11 +31,28 @@ type Organization struct {
 	TimeZone    string
 	Status      string
 	Role        string
+	OwnerEmail  string
 	Plan        entitlements.Plan
 	PlanStatus  string
 	PeriodEnd   string
 	CreatedAt   string
 	UpdatedAt   string
+}
+
+type OrganizationPage struct {
+	Organizations []Organization
+	Page          int
+	PageSize      int
+	TotalItems    int64
+	TotalPages    int64
+}
+
+// Label distinguishes collections shared with the viewer by their owner's email.
+func (organization Organization) Label() string {
+	if organization.Role == string(RoleOwner) || organization.OwnerEmail == "" {
+		return organization.DisplayName
+	}
+	return organization.DisplayName + " [" + organization.OwnerEmail + "]"
 }
 
 type Service struct {
@@ -82,11 +100,11 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Organiza
 	organization.CreatedAt = now
 	organization.UpdatedAt = now
 
-	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Organization{}, fmt.Errorf("begin organization transaction: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO organizations (id, slug, display_name, time_zone, status, created_at, updated_at)
@@ -101,7 +119,7 @@ func (service *Service) Create(ctx context.Context, input CreateInput) (Organiza
 	`, organization.ID, input.OwnerUserID, now, now); err != nil {
 		return Organization{}, fmt.Errorf("create owner membership: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Organization{}, fmt.Errorf("commit organization: %w", err)
 	}
 
@@ -124,6 +142,12 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 
 	rows, err := service.db.QueryContext(ctx, `
 		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role,
+		       COALESCE((
+		           SELECT u.email FROM memberships om
+		           JOIN users u ON u.id = om.user_id
+		           WHERE om.organization_id = o.id AND om.role = 'owner'
+		           ORDER BY om.created_at, om.user_id LIMIT 1
+		       ), ''),
 		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
 		       o.created_at, o.updated_at
 		FROM organizations o
@@ -147,6 +171,7 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 			&organization.TimeZone,
 			&organization.Status,
 			&organization.Role,
+			&organization.OwnerEmail,
 			&organization.Plan,
 			&organization.PlanStatus,
 			&organization.PeriodEnd,
@@ -156,15 +181,137 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 			return nil, fmt.Errorf("scan user organization: %w", err)
 		}
 		organization.Plan = entitlements.EffectivePlan(organization.Plan, organization.PlanStatus, organization.PeriodEnd, time.Now())
-		if organization.Role != string(RoleOwner) && !entitlements.ForPlan(organization.Plan).CanCollaborate {
-			continue
-		}
 		organizations = append(organizations, organization)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate user organizations: %w", err)
 	}
 	return organizations, nil
+}
+
+// ListForUserPage returns a stable, bounded organization list for remote APIs.
+func (service *Service) ListForUserPage(ctx context.Context, userID string, page, pageSize int) (OrganizationPage, error) {
+	return service.listForUserPage(ctx, userID, nil, page, pageSize)
+}
+
+// ListForUserPageRestricted bounds both results and counts to the supplied
+// grant-authorized organization IDs.
+func (service *Service) ListForUserPageRestricted(ctx context.Context, userID string, organizationIDs []string, page, pageSize int) (OrganizationPage, error) {
+	seen := make(map[string]struct{}, len(organizationIDs))
+	canonicalIDs := make([]string, 0, len(organizationIDs))
+	for _, organizationID := range organizationIDs {
+		id, err := uuid.Parse(organizationID)
+		if err != nil || id.String() != organizationID {
+			return OrganizationPage{}, ErrForbidden
+		}
+		if _, ok := seen[organizationID]; !ok {
+			seen[organizationID] = struct{}{}
+			canonicalIDs = append(canonicalIDs, organizationID)
+		}
+	}
+	if len(canonicalIDs) > 100 {
+		return OrganizationPage{}, errors.New("at most 100 organization IDs may be queried")
+	}
+	if len(canonicalIDs) == 0 {
+		if err := validateUserID(userID); err != nil {
+			return OrganizationPage{}, err
+		}
+		if page == 0 {
+			page = 1
+		}
+		if pageSize == 0 {
+			pageSize = 25
+		}
+		if page < 1 || page > 100000 || pageSize < 1 || pageSize > 100 {
+			return OrganizationPage{}, errors.New("organization page must be between 1 and 100000 and page size between 1 and 100")
+		}
+		return OrganizationPage{Organizations: []Organization{}, Page: page, PageSize: pageSize}, nil
+	}
+	return service.listForUserPage(ctx, userID, canonicalIDs, page, pageSize)
+}
+
+func (service *Service) listForUserPage(ctx context.Context, userID string, organizationIDs []string, page, pageSize int) (OrganizationPage, error) {
+	if err := validateUserID(userID); err != nil {
+		return OrganizationPage{}, err
+	}
+	if page == 0 {
+		page = 1
+	}
+	if pageSize == 0 {
+		pageSize = 25
+	}
+	if page < 1 || page > 100000 || pageSize < 1 || pageSize > 100 {
+		return OrganizationPage{}, errors.New("organization page must be between 1 and 100000 and page size between 1 and 100")
+	}
+
+	filter := ""
+	queryArgs := []any{userID}
+	if len(organizationIDs) > 0 {
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(organizationIDs)), ",")
+		filter = " AND o.id IN (" + placeholders + ")"
+		for _, organizationID := range organizationIDs {
+			queryArgs = append(queryArgs, organizationID)
+		}
+	}
+	var totalItems int64
+	countQuery := `
+		SELECT COUNT(*)
+		FROM organizations o
+		JOIN memberships m ON m.organization_id = o.id
+		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
+		WHERE m.user_id = ? AND o.status = 'active'` + filter
+	if err := service.db.QueryRowContext(ctx, countQuery, queryArgs...).Scan(&totalItems); err != nil {
+		return OrganizationPage{}, fmt.Errorf("count user organizations: %w", err)
+	}
+
+	listQuery := `
+		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role,
+		       COALESCE((
+		           SELECT u.email FROM memberships om
+		           JOIN users u ON u.id = om.user_id
+		           WHERE om.organization_id = o.id AND om.role = 'owner'
+		           ORDER BY om.created_at, om.user_id LIMIT 1
+		       ), ''),
+		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
+		       o.created_at, o.updated_at
+		FROM organizations o
+		JOIN memberships m ON m.organization_id = o.id
+		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
+		WHERE m.user_id = ? AND o.status = 'active'` + filter + `
+		ORDER BY o.display_name COLLATE utf8mb4_unicode_ci, o.id
+		LIMIT ? OFFSET ?
+	`
+	listArgs := append(append([]any(nil), queryArgs...), pageSize, (page-1)*pageSize)
+	rows, err := service.db.QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return OrganizationPage{}, fmt.Errorf("list bounded user organizations: %w", err)
+	}
+	defer rows.Close()
+
+	result := OrganizationPage{
+		Organizations: make([]Organization, 0, pageSize),
+		Page:          page,
+		PageSize:      pageSize,
+		TotalItems:    totalItems,
+		TotalPages:    (totalItems + int64(pageSize) - 1) / int64(pageSize),
+	}
+	for rows.Next() {
+		var organization Organization
+		if err := rows.Scan(
+			&organization.ID, &organization.Slug, &organization.DisplayName,
+			&organization.TimeZone, &organization.Status, &organization.Role,
+			&organization.OwnerEmail, &organization.Plan, &organization.PlanStatus,
+			&organization.PeriodEnd, &organization.CreatedAt, &organization.UpdatedAt,
+		); err != nil {
+			return OrganizationPage{}, fmt.Errorf("scan bounded user organization: %w", err)
+		}
+		organization.Plan = entitlements.EffectivePlan(organization.Plan, organization.PlanStatus, organization.PeriodEnd, time.Now())
+		result.Organizations = append(result.Organizations, organization)
+	}
+	if err := rows.Err(); err != nil {
+		return OrganizationPage{}, fmt.Errorf("iterate bounded user organizations: %w", err)
+	}
+	return result, nil
 }
 
 func (service *Service) ForUser(ctx context.Context, userID, organizationID string) (Organization, error) {
@@ -177,6 +324,12 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 	var organization Organization
 	err := service.db.QueryRowContext(ctx, `
 		SELECT o.id, o.slug, o.display_name, o.time_zone, o.status, m.role,
+		       COALESCE((
+		           SELECT u.email FROM memberships om
+		           JOIN users u ON u.id = om.user_id
+		           WHERE om.organization_id = o.id AND om.role = 'owner'
+		           ORDER BY om.created_at, om.user_id LIMIT 1
+		       ), ''),
 		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
 		       o.created_at, o.updated_at
 		FROM organizations o
@@ -190,6 +343,7 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 		&organization.TimeZone,
 		&organization.Status,
 		&organization.Role,
+		&organization.OwnerEmail,
 		&organization.Plan,
 		&organization.PlanStatus,
 		&organization.PeriodEnd,
@@ -203,9 +357,6 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 		return Organization{}, fmt.Errorf("load user organization: %w", err)
 	}
 	organization.Plan = entitlements.EffectivePlan(organization.Plan, organization.PlanStatus, organization.PeriodEnd, time.Now())
-	if organization.Role != string(RoleOwner) && !entitlements.ForPlan(organization.Plan).CanCollaborate {
-		return Organization{}, ErrForbidden
-	}
 	return organization, nil
 }
 
@@ -232,7 +383,7 @@ func (service *Service) HasRetiredMembership(ctx context.Context, userID, organi
 }
 
 func (service *Service) setStatus(ctx context.Context, organizationID, status string) error {
-	result, err := service.db.ExecContext(ctx, `
+	result, err := platformdb.Executor(ctx, service.db).ExecContext(ctx, `
 		UPDATE organizations
 		SET status = ?, updated_at = ?
 		WHERE id = ?

@@ -87,6 +87,21 @@ func TestFirearmLifecyclePreservesVersionsAndBookSequence(t *testing.T) {
 	if history[2].Model != "Python" || history[2].DispositionDate != "" || history[1].ChangeReason == "" {
 		t.Fatalf("expected untouched acquisition and reasoned correction, got %#v", history)
 	}
+	historyPage, err := service.RecordHistoryPage(context.Background(), first.ID, 1, 2)
+	if err != nil {
+		t.Fatalf("load first bounded history page: %v", err)
+	}
+	if historyPage.TotalItems != 3 || historyPage.TotalPages != 2 || len(historyPage.Records) != 2 ||
+		historyPage.Records[0].Version != 3 || historyPage.Records[1].Version != 2 {
+		t.Fatalf("unexpected first bounded history page: %#v", historyPage)
+	}
+	secondHistoryPage, err := service.RecordHistoryPage(context.Background(), first.ID, 2, 2)
+	if err != nil || len(secondHistoryPage.Records) != 1 || secondHistoryPage.Records[0].Version != 1 {
+		t.Fatalf("unexpected second bounded history page: page=%#v error=%v", secondHistoryPage, err)
+	}
+	if _, err := service.RecordHistoryPage(context.Background(), first.ID, 1, 101); err == nil {
+		t.Fatal("expected oversize history pages to be rejected")
+	}
 	if _, err := store.DB().Exec(`UPDATE firearm_record_versions SET model = 'mutated' WHERE organization_id = ? AND firearm_id = ? AND version = 1`, firstOrganizationID, first.ID); err == nil {
 		t.Fatal("expected database to reject direct firearm version mutation")
 	}

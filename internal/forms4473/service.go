@@ -196,7 +196,7 @@ func NewService(store *platformdb.TenantStore, actorID string, role organization
 	return &Service{store: store, actorID: actorID, role: role, aead: aead, random: rand.Reader, now: time.Now}, nil
 }
 
-func (service *Service) CreateDraft(ctx context.Context, input DraftInput) (Record, error) {
+func (service *Service) CreateDraft(ctx context.Context, input DraftInput, pages ...platformdb.Page) (Record, error) {
 	if !service.role.CanWriteInventory() {
 		return Record{}, ErrForbidden
 	}
@@ -218,11 +218,11 @@ func (service *Service) CreateDraft(ctx context.Context, input DraftInput) (Reco
 	if err != nil {
 		return Record{}, err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin Form 4473 draft: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if err := service.ensureDefinition(ctx, tx); err != nil {
 		return Record{}, err
 	}
@@ -244,14 +244,14 @@ func (service *Service) CreateDraft(ctx context.Context, input DraftInput) (Reco
 	}); err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Record{}, fmt.Errorf("commit Form 4473 draft: %w", err)
 	}
 	_ = plaintext
-	return service.Get(ctx, formID.String())
+	return service.Get(ctx, formID.String(), pages...)
 }
 
-func (service *Service) SaveDraft(ctx context.Context, formID string, responses Responses, firearms []FirearmSelection) (Record, error) {
+func (service *Service) SaveDraft(ctx context.Context, formID string, responses Responses, firearms []FirearmSelection, pages ...platformdb.Page) (Record, error) {
 	if !service.role.CanWriteInventory() {
 		return Record{}, ErrForbidden
 	}
@@ -265,11 +265,11 @@ func (service *Service) SaveDraft(ctx context.Context, formID string, responses 
 	if len(firearms) == 0 {
 		return Record{}, fmt.Errorf("%w: select at least one firearm", ErrIncomplete)
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin Form 4473 save: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var currentVersion int
 	var status string
 	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&currentVersion, &status); errors.Is(err, sql.ErrNoRows) {
@@ -301,10 +301,10 @@ func (service *Service) SaveDraft(ctx context.Context, formID string, responses 
 	if err := service.appendAudit(ctx, tx, "form_4473.draft_saved", formID, map[string]any{"version": nextVersion, "response_sha256": hex.EncodeToString(digest)}); err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Record{}, fmt.Errorf("commit Form 4473 save: %w", err)
 	}
-	return service.Get(ctx, formID)
+	return service.Get(ctx, formID, pages...)
 }
 
 func (service *Service) CertifyTransferee(ctx context.Context, formID, signerName string) error {
@@ -327,11 +327,11 @@ func (service *Service) certify(ctx context.Context, formID, signerName, signerR
 	if len(signerName) < 2 || len(signerName) > 160 {
 		return errors.New("signer name must be between 2 and 160 characters")
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin Form 4473 certification: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var version int
 	var status string
 	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&version, &status); errors.Is(err, sql.ErrNoRows) {
@@ -395,7 +395,7 @@ func (service *Service) certify(ctx context.Context, formID, signerName, signerR
 	if err := service.appendAudit(ctx, tx, "form_4473."+nextStatus, formID, map[string]any{"version": version, "snapshot_sha256": hex.EncodeToString(snapshotHash)}); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return fmt.Errorf("commit Form 4473 certification: %w", err)
 	}
 	return nil
@@ -425,11 +425,11 @@ func (service *Service) RecordNICS(ctx context.Context, formID string, input NIC
 		return NICSCheck{}, errors.New("NICS exemption reason is required")
 	}
 	id, _ := uuid.NewV7()
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return NICSCheck{}, fmt.Errorf("begin NICS event: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var formStatus string
 	if err := tx.QueryRowContext(ctx, `SELECT status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&formStatus); errors.Is(err, sql.ErrNoRows) {
 		return NICSCheck{}, ErrNotFound
@@ -453,7 +453,7 @@ func (service *Service) RecordNICS(ctx context.Context, formID string, input NIC
 	if err := service.appendAudit(ctx, tx, "form_4473.nics_recorded", formID, map[string]any{"status": nics.Status, "event_id": nics.ID}); err != nil {
 		return NICSCheck{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return NICSCheck{}, fmt.Errorf("commit NICS event: %w", err)
 	}
 	return nics, nil
@@ -477,11 +477,11 @@ func (service *Service) Correct(ctx context.Context, formID string, input Correc
 	if len(input.Firearms) == 0 {
 		return Record{}, fmt.Errorf("%w: select at least one firearm", ErrIncomplete)
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, fmt.Errorf("begin Form 4473 correction: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var version int
 	var status string
 	if err := tx.QueryRowContext(ctx, `SELECT current_version, status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&version, &status); errors.Is(err, sql.ErrNoRows) {
@@ -529,7 +529,7 @@ func (service *Service) Correct(ctx context.Context, formID string, input Correc
 	if err := service.appendAudit(ctx, tx, "form_4473.corrected", formID, map[string]any{"version": nextVersion, "reason": input.Reason, "snapshot_sha256": hex.EncodeToString(snapshotHash)}); err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return Record{}, fmt.Errorf("commit Form 4473 correction: %w", err)
 	}
 	return service.Get(ctx, formID)
@@ -547,11 +547,11 @@ func (service *Service) Void(ctx context.Context, formID, reason string) error {
 	if len(reason) < 3 || len(reason) > 500 {
 		return errors.New("void reason must be between 3 and 500 characters")
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var status string
 	if err := tx.QueryRowContext(ctx, `SELECT status FROM form_4473_records WHERE organization_id = ? AND id = ? FOR UPDATE`, service.store.OrganizationID(), formID).Scan(&status); errors.Is(err, sql.ErrNoRows) || status == "voided" {
 		return ErrNotFound
@@ -569,7 +569,7 @@ func (service *Service) Void(ctx context.Context, formID, reason string) error {
 	if err := service.appendAudit(ctx, tx, "form_4473.voided", formID, map[string]any{"reason": reason}); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return fmt.Errorf("commit Form 4473 void: %w", err)
 	}
 	return nil
@@ -587,11 +587,11 @@ func (service *Service) LinkDocument(ctx context.Context, formID, documentID str
 	if err != nil {
 		return err
 	}
-	tx, err := service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var eligible int
 	err = tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
@@ -610,10 +610,10 @@ func (service *Service) LinkDocument(ctx context.Context, formID, documentID str
 	if err := service.appendAudit(ctx, tx, "form_4473.document_linked", formID, map[string]any{"document_id": documentID}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commit()
 }
 
-func (service *Service) AvailableDocuments(ctx context.Context, formID string) ([]LinkedDocument, error) {
+func (service *Service) AvailableDocuments(ctx context.Context, formID string, pages ...platformdb.Page) ([]LinkedDocument, error) {
 	if service.role == organizations.RoleGuest {
 		return nil, ErrForbidden
 	}
@@ -621,7 +621,7 @@ func (service *Service) AvailableDocuments(ctx context.Context, formID string) (
 	if err != nil {
 		return nil, err
 	}
-	rows, err := service.store.DB().QueryContext(ctx, `
+	query, err := platformdb.PageQuery(`
 		SELECT d.id, d.original_filename, d.content_type, d.content_sha256, d.created_at
 		FROM form_4473_records r
 		JOIN form_4473_firearms f ON f.organization_id = r.organization_id AND f.form_id = r.id AND f.form_version = r.current_version
@@ -629,7 +629,11 @@ func (service *Service) AvailableDocuments(ctx context.Context, formID string) (
 		LEFT JOIN form_4473_document_links l ON l.organization_id = r.organization_id AND l.form_id = r.id AND l.document_id = d.id
 		WHERE r.organization_id = ? AND r.id = ? AND l.document_id IS NULL
 		ORDER BY d.created_at DESC, d.id DESC
-	`, service.store.OrganizationID(), formID)
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.Executor(ctx, service.store.DB()).QueryContext(ctx, query, service.store.OrganizationID(), formID)
 	if err != nil {
 		return nil, fmt.Errorf("list available Form 4473 documents: %w", err)
 	}
@@ -647,7 +651,7 @@ func (service *Service) AvailableDocuments(ctx context.Context, formID string) (
 	return documents, rows.Err()
 }
 
-func (service *Service) Get(ctx context.Context, formID string) (Record, error) {
+func (service *Service) Get(ctx context.Context, formID string, pages ...platformdb.Page) (Record, error) {
 	if service.role == organizations.RoleGuest {
 		return Record{}, ErrForbidden
 	}
@@ -656,7 +660,8 @@ func (service *Service) Get(ctx context.Context, formID string) (Record, error) 
 		return Record{}, err
 	}
 	var record Record
-	err = service.store.DB().QueryRowContext(ctx, `
+	db := platformdb.Executor(ctx, service.store.DB())
+	err = db.QueryRowContext(ctx, `
 		SELECT r.id, r.definition_version, d.approval_status, r.status, r.current_version,
 		       COALESCE(r.transaction_number, ''), r.created_by_user_id, r.created_at,
 		       COALESCE(r.transferee_certified_at, ''), COALESCE(r.finalized_at, ''), COALESCE(r.voided_at, ''), r.retention_until
@@ -670,32 +675,32 @@ func (service *Service) Get(ctx context.Context, formID string) (Record, error) 
 	if err != nil {
 		return Record{}, fmt.Errorf("load Form 4473: %w", err)
 	}
-	responses, digest, err := service.readResponses(ctx, service.store.DB(), formID, record.CurrentVersion)
+	responses, digest, err := service.readResponses(ctx, db, formID, record.CurrentVersion)
 	if err != nil {
 		return Record{}, err
 	}
 	record.Responses = responses
 	record.ResponseSHA256 = hex.EncodeToString(digest)
-	if record.Firearms, err = readFirearms(ctx, service.store.DB(), service.store.OrganizationID(), formID, record.CurrentVersion); err != nil {
+	if record.Firearms, err = readFirearms(ctx, db, service.store.OrganizationID(), formID, record.CurrentVersion, pages...); err != nil {
 		return Record{}, err
 	}
-	if record.Signatures, err = service.readSignatures(ctx, formID); err != nil {
+	if record.Signatures, err = service.readSignatures(ctx, formID, pages...); err != nil {
 		return Record{}, err
 	}
-	if record.NICSChecks, err = readNICS(ctx, service.store.DB(), service.store.OrganizationID(), formID); err != nil {
+	if record.NICSChecks, err = readNICS(ctx, db, service.store.OrganizationID(), formID, pages...); err != nil {
 		return Record{}, err
 	}
-	if record.Documents, err = readDocuments(ctx, service.store.DB(), service.store.OrganizationID(), formID); err != nil {
+	if record.Documents, err = readDocuments(ctx, db, service.store.OrganizationID(), formID, pages...); err != nil {
 		return Record{}, err
 	}
 	return record, nil
 }
 
-func (service *Service) List(ctx context.Context) ([]Record, error) {
+func (service *Service) List(ctx context.Context, pages ...platformdb.Page) ([]Record, error) {
 	if service.role == organizations.RoleGuest {
 		return nil, ErrForbidden
 	}
-	rows, err := service.store.DB().QueryContext(ctx, `
+	query, err := platformdb.PageQuery(`
 		SELECT r.id, r.definition_version, d.approval_status, r.status, r.current_version,
 		       COALESCE(r.transaction_number, ''), r.created_by_user_id, r.created_at,
 		       COALESCE(r.transferee_certified_at, ''), COALESCE(r.finalized_at, ''), COALESCE(r.voided_at, ''), r.retention_until
@@ -703,7 +708,11 @@ func (service *Service) List(ctx context.Context) ([]Record, error) {
 		JOIN form_4473_definitions d ON d.organization_id = r.organization_id AND d.version = r.definition_version
 		WHERE r.organization_id = ?
 		ORDER BY r.created_at DESC, r.id DESC
-	`, service.store.OrganizationID())
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.Executor(ctx, service.store.DB()).QueryContext(ctx, query, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list Forms 4473: %w", err)
 	}
@@ -714,7 +723,7 @@ func (service *Service) List(ctx context.Context) ([]Record, error) {
 		if err := rows.Scan(&record.ID, &record.DefinitionVersion, &record.DefinitionStatus, &record.Status, &record.CurrentVersion, &record.TransactionNumber, &record.CreatedBy, &record.CreatedAt, &record.TransfereeCertifiedAt, &record.FinalizedAt, &record.VoidedAt, &record.RetentionUntil); err != nil {
 			return nil, err
 		}
-		record.Firearms, err = readFirearms(ctx, service.store.DB(), service.store.OrganizationID(), record.ID, record.CurrentVersion)
+		record.Firearms, err = readFirearms(ctx, platformdb.Executor(ctx, service.store.DB()), service.store.OrganizationID(), record.ID, record.CurrentVersion, pages...)
 		if err != nil {
 			return nil, err
 		}
@@ -879,11 +888,15 @@ func (service *Service) encryptValue(formID string, version int, purpose, value 
 	return service.aead.Seal(nil, nonce, []byte(value), aad), nonce, nil
 }
 
-func (service *Service) readSignatures(ctx context.Context, formID string) ([]Signature, error) {
-	rows, err := service.store.DB().QueryContext(ctx, `
+func (service *Service) readSignatures(ctx context.Context, formID string, pages ...platformdb.Page) ([]Signature, error) {
+	query, err := platformdb.PageQuery(`
 		SELECT id, form_version, signer_role, signer_name_ciphertext, signer_name_nonce, attestation, signed_at
 		FROM form_4473_signatures WHERE organization_id = ? AND form_id = ? ORDER BY signed_at, id
-	`, service.store.OrganizationID(), formID)
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.Executor(ctx, service.store.DB()).QueryContext(ctx, query, service.store.OrganizationID(), formID)
 	if err != nil {
 		return nil, err
 	}
@@ -906,11 +919,15 @@ func (service *Service) readSignatures(ctx context.Context, formID string) ([]Si
 	return signatures, rows.Err()
 }
 
-func readFirearms(ctx context.Context, db queryer, organizationID, formID string, version int) ([]Firearm, error) {
-	rows, err := db.QueryContext(ctx, `
+func readFirearms(ctx context.Context, db queryer, organizationID, formID string, version int, pages ...platformdb.Page) ([]Firearm, error) {
+	query, err := platformdb.PageQuery(`
 		SELECT position, firearm_id, firearm_version, manufacturer, COALESCE(importer, ''), model, serial_number, firearm_type, caliber, privately_made
 		FROM form_4473_firearms WHERE organization_id = ? AND form_id = ? AND form_version = ? ORDER BY position
-	`, organizationID, formID, version)
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, query, organizationID, formID, version)
 	if err != nil {
 		return nil, err
 	}
@@ -928,13 +945,17 @@ func readFirearms(ctx context.Context, db queryer, organizationID, formID string
 	return firearms, rows.Err()
 }
 
-func readNICS(ctx context.Context, db queryer, organizationID, formID string) ([]NICSCheck, error) {
-	rows, err := db.QueryContext(ctx, `
+func readNICS(ctx context.Context, db queryer, organizationID, formID string, pages ...platformdb.Page) ([]NICSCheck, error) {
+	query, err := platformdb.PageQuery(`
 		SELECT id, status, COALESCE(transaction_number, ''), COALESCE(contacted_at, ''), COALESCE(response_at, ''),
 		       COALESCE(transfer_allowed_at, ''), COALESCE(additional_delay_received_at, ''), under_21_no_response,
 		       COALESCE(exception_reason, ''), created_at
 		FROM form_4473_nics_checks WHERE organization_id = ? AND form_id = ? ORDER BY created_at, id
-	`, organizationID, formID)
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, query, organizationID, formID)
 	if err != nil {
 		return nil, err
 	}
@@ -952,13 +973,17 @@ func readNICS(ctx context.Context, db queryer, organizationID, formID string) ([
 	return checks, rows.Err()
 }
 
-func readDocuments(ctx context.Context, db queryer, organizationID, formID string) ([]LinkedDocument, error) {
-	rows, err := db.QueryContext(ctx, `
+func readDocuments(ctx context.Context, db queryer, organizationID, formID string, pages ...platformdb.Page) ([]LinkedDocument, error) {
+	query, err := platformdb.PageQuery(`
 		SELECT d.id, d.original_filename, d.content_type, d.content_sha256, l.linked_at
 		FROM form_4473_document_links l
 		JOIN documents d ON d.organization_id = l.organization_id AND d.id = l.document_id
 		WHERE l.organization_id = ? AND l.form_id = ? AND d.deleted_at IS NULL ORDER BY l.linked_at, d.id
-	`, organizationID, formID)
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, query, organizationID, formID)
 	if err != nil {
 		return nil, err
 	}

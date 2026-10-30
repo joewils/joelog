@@ -49,6 +49,19 @@ type ManagedValues struct {
 	FirearmTypes  []string
 }
 
+type ManagedValue struct {
+	Kind  string
+	Value string
+}
+
+type ManagedValuesPage struct {
+	Values     []ManagedValue
+	Page       int
+	PageSize   int
+	TotalItems int
+	TotalPages int
+}
+
 func (service *Service) SearchRecords(ctx context.Context, input InventoryQuery) (RecordPage, error) {
 	canViewLocations := service.role.CanViewLocations()
 	if !canViewLocations && (strings.TrimSpace(input.PossessionStatus) != "" || strings.TrimSpace(input.LocationID) != "") {
@@ -181,6 +194,52 @@ func (service *Service) ListManagedValues(ctx context.Context) (ManagedValues, e
 		return ManagedValues{}, fmt.Errorf("iterate managed values: %w", err)
 	}
 	return values, nil
+}
+
+// ListManagedValuesPage provides a bounded, stable page for remote clients.
+func (service *Service) ListManagedValuesPage(ctx context.Context, page, pageSize int) (ManagedValuesPage, error) {
+	if page == 0 {
+		page = 1
+	}
+	if page < 1 {
+		return ManagedValuesPage{}, errors.New("managed-value page must be at least one")
+	}
+	if pageSize == 0 {
+		pageSize = defaultPageSize
+	}
+	if pageSize < 1 || pageSize > 100 {
+		return ManagedValuesPage{}, errors.New("managed-value page size must be between 1 and 100")
+	}
+	var total int
+	if err := service.store.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM managed_list_values
+		WHERE organization_id = ? AND active = 1
+	`, service.store.OrganizationID()).Scan(&total); err != nil {
+		return ManagedValuesPage{}, fmt.Errorf("count managed values: %w", err)
+	}
+	rows, err := service.store.DB().QueryContext(ctx, `
+		SELECT kind, value FROM managed_list_values
+		WHERE organization_id = ? AND active = 1
+		ORDER BY kind, value COLLATE utf8mb4_unicode_ci
+		LIMIT ? OFFSET ?
+	`, service.store.OrganizationID(), pageSize, (page-1)*pageSize)
+	if err != nil {
+		return ManagedValuesPage{}, fmt.Errorf("list bounded managed values: %w", err)
+	}
+	defer rows.Close()
+	values := make([]ManagedValue, 0, pageSize)
+	for rows.Next() {
+		var value ManagedValue
+		if err := rows.Scan(&value.Kind, &value.Value); err != nil {
+			return ManagedValuesPage{}, fmt.Errorf("scan bounded managed value: %w", err)
+		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return ManagedValuesPage{}, fmt.Errorf("iterate bounded managed values: %w", err)
+	}
+	totalPages := int(math.Ceil(float64(total) / float64(pageSize)))
+	return ManagedValuesPage{Values: values, Page: page, PageSize: pageSize, TotalItems: total, TotalPages: totalPages}, nil
 }
 
 func normalizeInventoryQuery(input InventoryQuery) (InventoryQuery, error) {

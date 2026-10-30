@@ -32,6 +32,31 @@ type Repository struct {
 	db *sql.DB
 }
 
+type SecurityStatus struct {
+	DisplayName   string
+	EmailVerified bool
+	MFAEnabled    bool
+}
+
+func (repository *Repository) SecurityStatus(ctx context.Context, userID string) (SecurityStatus, error) {
+	if err := validateIdentityUserID(userID); err != nil {
+		return SecurityStatus{}, err
+	}
+	var status SecurityStatus
+	err := repository.db.QueryRowContext(ctx, `
+		SELECT display_name, email_verified_at IS NOT NULL,
+		    EXISTS (SELECT 1 FROM mfa_methods WHERE user_id = u.id AND confirmed_at IS NOT NULL)
+		FROM users u WHERE id = ? AND status = 'active'
+	`, userID).Scan(&status.DisplayName, &status.EmailVerified, &status.MFAEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SecurityStatus{}, ErrUserNotFound
+	}
+	if err != nil {
+		return SecurityStatus{}, fmt.Errorf("load account security status: %w", err)
+	}
+	return status, nil
+}
+
 func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }

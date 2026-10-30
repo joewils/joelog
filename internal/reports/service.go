@@ -51,8 +51,8 @@ func (service *Service) canManageReports() bool {
 	return service.role == organizations.RoleOwner || service.role == organizations.RoleAdmin
 }
 
-func (service *Service) beginTx(ctx context.Context) (*sql.Tx, error) {
-	return service.store.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+func (service *Service) beginTx(ctx context.Context) (*sql.Tx, func() error, func() error, error) {
+	return platformdb.BeginTransaction(ctx, service.store.DB(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
 func (service *Service) appendAudit(ctx context.Context, tx *sql.Tx, action, subjectType, subjectID string, payload any) error {

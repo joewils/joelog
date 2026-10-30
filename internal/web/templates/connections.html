@@ -1,0 +1,56 @@
+{{define "mcp_connections"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connected clients · JoeLog</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <main class="auth-shell">
+    <section class="auth-card" aria-labelledby="connections-title">
+      <h1 id="connections-title">Connected clients</h1>
+      <p>These clients may access only the collections and capabilities you approved. Credentials are never shown here.</p>
+      {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+      <form method="post" action="/account/connections/revoke-all">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <label>Password <input name="reauth_password" type="password" autocomplete="current-password" required></label>
+        <label>MFA code, if enabled <input name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code"></label>
+        <button type="submit">Revoke all connections</button>
+      </form>
+      {{if .Connections}}
+        {{range .Connections}}
+        <article class="card">
+          <h2>{{.ClientName}}</h2>
+          <p>Connected {{.CreatedAt}} · expires {{.ExpiresAt}}</p>
+          <p>Status: {{if .Revoked}}revoked{{else if .Expired}}expired{{else}}active{{end}}</p>
+          <p>Capabilities: {{range $index, $scope := .Scopes}}{{if $index}}, {{end}}{{$scope}}{{end}}</p>
+          <p>Collections: {{range $index, $org := .OrganizationIDs}}{{if $index}}, {{end}}{{$org}}{{end}}</p>
+          {{if and (not .Revoked) (not .Expired)}}
+          <form method="post" action="/account/connections/{{.ID}}/revoke">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <label>Password <input name="reauth_password" type="password" autocomplete="current-password" required></label>
+            <label>MFA code, if enabled <input name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code"></label>
+            <button type="submit">Revoke connection</button>
+          </form>
+          {{end}}
+        </article>
+        {{end}}
+      {{else}}
+        <p>No remote clients are connected to your account.</p>
+      {{end}}
+      {{if gt .TotalPages 1}}
+      <nav aria-label="Connected-client pages">
+        {{if .HasPrevious}}<a href="/account/connections?page={{.PreviousPage}}">Previous</a>{{end}}
+        <span>Page {{.Page}} of {{.TotalPages}}</span>
+        {{if .HasNext}}<a href="/account/connections?page={{.NextPage}}">Next</a>{{end}}
+      </nav>
+      {{end}}
+      <p><a href="/app">Return to JoeLog</a></p>
+    </section>
+  </main>
+  {{template "legal-footer" .}}
+</body>
+</html>
+{{end}}

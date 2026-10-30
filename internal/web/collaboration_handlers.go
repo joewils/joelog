@@ -119,7 +119,7 @@ func (handlers *authHandlers) acceptInvitation(response http.ResponseWriter, req
 		return
 	}
 	user := currentUser(request.Context())
-	_, err := handlers.collaboration.Accept(request.Context(), request.PathValue("token"), user.ID)
+	membership, err := handlers.collaboration.Accept(request.Context(), request.PathValue("token"), user.ID)
 	if err != nil {
 		token, tokenErr := handlers.csrf.token(response, request)
 		if tokenErr != nil {
@@ -133,6 +133,7 @@ func (handlers *authHandlers) acceptInvitation(response http.ResponseWriter, req
 		})
 		return
 	}
+	handlers.setOrganizationCookie(response, membership.OrganizationID)
 	http.Redirect(response, request, "/app", http.StatusSeeOther)
 }
 
@@ -158,6 +159,7 @@ func (handlers *authHandlers) renderTeam(response http.ResponseWriter, request *
 		http.Error(response, "create form token", http.StatusInternalServerError)
 		return
 	}
+	team.OrganizationName = organization.Label()
 	handlers.render(response, status, "team", teamPageData{
 		Team:           team,
 		CSRFToken:      token,

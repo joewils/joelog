@@ -23,6 +23,18 @@ type Entry struct {
 	OccurredAt     time.Time
 }
 
+type delegationKey struct{}
+
+type Delegation struct {
+	ClientID  string `json:"client_id"`
+	GrantID   string `json:"grant_id"`
+	RequestID string `json:"request_id"`
+}
+
+func WithDelegation(ctx context.Context, metadata Delegation) context.Context {
+	return context.WithValue(ctx, delegationKey{}, metadata)
+}
+
 func Append(ctx context.Context, tx *sql.Tx, entry Entry) error {
 	if entry.OrganizationID == "" {
 		return errors.New("organization ID is required")
@@ -30,6 +42,24 @@ func Append(ctx context.Context, tx *sql.Tx, entry Entry) error {
 	payloadJSON, err := json.Marshal(entry.Payload)
 	if err != nil {
 		return fmt.Errorf("encode audit payload: %w", err)
+	}
+	if metadata, ok := ctx.Value(delegationKey{}).(Delegation); ok {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(payloadJSON, &payload); err != nil {
+			return fmt.Errorf("decode delegated audit payload: %w", err)
+		}
+		if payload == nil {
+			payload = make(map[string]json.RawMessage)
+		}
+		encoded, err := json.Marshal(metadata)
+		if err != nil {
+			return fmt.Errorf("encode audit delegation: %w", err)
+		}
+		payload["_delegation"] = encoded
+		payloadJSON, err = json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("encode delegated audit payload: %w", err)
+		}
 	}
 	var previousHash []byte
 	err = tx.QueryRowContext(ctx, `

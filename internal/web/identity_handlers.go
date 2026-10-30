@@ -117,6 +117,12 @@ func (handlers *authHandlers) confirmEmailVerification(response http.ResponseWri
 		handlers.render(response, http.StatusUnprocessableEntity, "confirm-email", verificationPageData{CSRFToken: token, Token: request.PathValue("token"), Error: identity.ErrInvalidIdentityToken.Error()})
 		return
 	}
+	if resumed, err := handlers.resumeMCPAuthorization(response, request); err != nil {
+		http.Error(response, err.Error(), http.StatusBadRequest)
+		return
+	} else if resumed {
+		return
+	}
 	http.Redirect(response, request, "/app", http.StatusSeeOther)
 }
 

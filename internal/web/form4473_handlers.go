@@ -194,7 +194,7 @@ func (handlers *authHandlers) renderForms4473(response http.ResponseWriter, requ
 	}
 	organization := currentOrganization(request.Context())
 	handlers.render(response, status, "forms-4473", forms4473PageData{
-		OrganizationName: organization.DisplayName, CSRFToken: token, CanWrite: organizations.Role(organization.Role).CanWriteInventory(),
+		OrganizationName: organization.Label(), CSRFToken: token, CanWrite: organizations.Role(organization.Role).CanWriteInventory(),
 		Definition: forms4473.CurrentDefinition, Records: records, Firearms: page.Records, Input: input, Error: message,
 	})
 }
@@ -223,7 +223,7 @@ func (handlers *authHandlers) renderForm4473(response http.ResponseWriter, reque
 	organization := currentOrganization(request.Context())
 	role := organizations.Role(organization.Role)
 	handlers.render(response, status, "form-4473", form4473DetailData{
-		OrganizationName: organization.DisplayName, CSRFToken: token, CanWrite: role.CanWriteInventory(), CanAdmin: role == organizations.RoleOwner || role == organizations.RoleAdmin,
+		OrganizationName: organization.Label(), CSRFToken: token, CanWrite: role.CanWriteInventory(), CanAdmin: role == organizations.RoleOwner || role == organizations.RoleAdmin,
 		Definition: forms4473.CurrentDefinition, Record: record, Input: forms4473.DraftInput{Responses: record.Responses, Firearms: firearmSelections(record.Firearms)},
 		AvailableDocuments: documents, Error: message,
 	})

@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/joewils/joeffl/internal/delegation"
 	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/inventory"
@@ -37,6 +39,22 @@ type authHandlers struct {
 	logger          *slog.Logger
 	secureCookies   bool
 	demoSharer      DemoSharer
+	mcpOAuth        *delegation.OAuthServer
+}
+
+func (handlers *authHandlers) requireCanonicalMCPHost(next http.Handler) http.Handler {
+	publicURL, err := url.Parse(handlers.publicBaseURL)
+	if err != nil || publicURL.Host == "" {
+		panic("MCP requires a valid canonical public host")
+	}
+	canonicalHost := strings.ToLower(publicURL.Host)
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if strings.ToLower(request.Host) != canonicalHost {
+			http.NotFound(response, request)
+			return
+		}
+		next.ServeHTTP(response, request)
+	})
 }
 
 type authPageData struct {
@@ -165,6 +183,12 @@ func (handlers *authHandlers) login(response http.ResponseWriter, request *http.
 		http.Redirect(response, request, "/verify-email", http.StatusSeeOther)
 		return
 	}
+	if resumed, err := handlers.resumeMCPAuthorization(response, request); err != nil {
+		http.Error(response, err.Error(), http.StatusBadRequest)
+		return
+	} else if resumed {
+		return
+	}
 	http.Redirect(response, request, "/app", http.StatusSeeOther)
 }
 
@@ -284,7 +308,7 @@ func (handlers *authHandlers) dashboard(response http.ResponseWriter, request *h
 	}
 	handlers.render(response, http.StatusOK, "layout", pageData{
 		OrganizationID:   organization.ID,
-		OrganizationName: organization.DisplayName,
+		OrganizationName: organization.Label(),
 		CurrentTime:      time.Now().Format("Jan 2, 2006 3:04 PM"),
 		UserName:         user.DisplayName,
 		CSRFToken:        token,
@@ -367,6 +391,10 @@ func (handlers *authHandlers) requireVerified(next http.Handler) http.Handler {
 }
 
 func (handlers *authHandlers) redirectToLogin(response http.ResponseWriter, request *http.Request) {
+	if err := handlers.rememberMCPAuthorization(response, request); err != nil {
+		http.Error(response, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if request.Header.Get("HX-Request") == "true" {
 		response.Header().Set("HX-Redirect", "/login")
 		response.WriteHeader(http.StatusUnauthorized)

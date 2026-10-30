@@ -105,7 +105,7 @@ func (handlers *authHandlers) renderLocations(response http.ResponseWriter, requ
 		return
 	}
 	handlers.render(response, status, "locations", locationsPageData{
-		OrganizationName: currentOrganization(request.Context()).DisplayName, CSRFToken: token,
+		OrganizationName: currentOrganization(request.Context()).Label(), CSRFToken: token,
 		CanManage: role.CanManageLocations(), Locations: locations, Licenses: licenses, Contacts: contacts,
 		Input: input, Error: message,
 	})

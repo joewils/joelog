@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/joewils/joeffl/internal/organizations"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 type InventoryAudit struct {
@@ -44,7 +45,7 @@ type InventoryAuditDetail struct {
 	Items []InventoryAuditItem
 }
 
-func (service *Service) CreateInventoryAudit(ctx context.Context, displayName, bookID string) (InventoryAuditDetail, error) {
+func (service *Service) CreateInventoryAudit(ctx context.Context, displayName, bookID string, pages ...platformdb.Page) (InventoryAuditDetail, error) {
 	if !service.role.CanWriteInventory() {
 		return InventoryAuditDetail{}, ErrForbidden
 	}
@@ -61,11 +62,11 @@ func (service *Service) CreateInventoryAudit(ctx context.Context, displayName, b
 		return InventoryAuditDetail{}, err
 	}
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("begin inventory audit: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	var bookName string
 	if err := tx.QueryRowContext(ctx, `
 		SELECT display_name
@@ -129,10 +130,10 @@ func (service *Service) CreateInventoryAudit(ctx context.Context, displayName, b
 	}); err != nil {
 		return InventoryAuditDetail{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("commit inventory audit: %w", err)
 	}
-	return service.InventoryAuditByID(ctx, auditID)
+	return service.InventoryAuditByID(ctx, auditID, pages...)
 }
 
 func (service *Service) MarkAuditItemFound(ctx context.Context, auditID, barcodeValue string) error {
@@ -156,11 +157,11 @@ func (service *Service) ResetAuditItem(ctx context.Context, auditID, firearmID s
 		return err
 	}
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin audit item reset: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if err := service.requireOpenAudit(ctx, tx, auditID); err != nil {
 		return err
 	}
@@ -178,10 +179,10 @@ func (service *Service) ResetAuditItem(ctx context.Context, auditID, firearmID s
 	if err := service.appendAudit(ctx, tx, "inventory_audit.item_reset", "firearm", firearmID, map[string]any{"audit_id": auditID}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commit()
 }
 
-func (service *Service) CompleteInventoryAudit(ctx context.Context, auditID string) (InventoryAuditDetail, error) {
+func (service *Service) CompleteInventoryAudit(ctx context.Context, auditID string, pages ...platformdb.Page) (InventoryAuditDetail, error) {
 	if !service.role.CanWriteInventory() {
 		return InventoryAuditDetail{}, ErrForbidden
 	}
@@ -190,11 +191,11 @@ func (service *Service) CompleteInventoryAudit(ctx context.Context, auditID stri
 		return InventoryAuditDetail{}, err
 	}
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("begin inventory audit completion: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if err := service.requireOpenAudit(ctx, tx, auditID); err != nil {
 		return InventoryAuditDetail{}, err
 	}
@@ -231,21 +232,25 @@ func (service *Service) CompleteInventoryAudit(ctx context.Context, auditID stri
 	}); err != nil {
 		return InventoryAuditDetail{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("commit inventory audit completion: %w", err)
 	}
-	return service.InventoryAuditByID(ctx, auditID)
+	return service.InventoryAuditByID(ctx, auditID, pages...)
 }
 
-func (service *Service) ListInventoryAudits(ctx context.Context) ([]InventoryAudit, error) {
+func (service *Service) ListInventoryAudits(ctx context.Context, pages ...platformdb.Page) ([]InventoryAudit, error) {
 	if service.role == organizations.RoleInspector {
 		return nil, ErrForbidden
 	}
-	rows, err := service.store.DB().QueryContext(ctx, auditSelect+`
+	query, err := platformdb.PageQuery(auditSelect+`
 		WHERE audits.organization_id = ?
 	`+auditGroupBy+`
 		ORDER BY audits.created_at DESC, audits.id DESC
-	`, service.store.OrganizationID())
+	`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.Executor(ctx, service.store.DB()).QueryContext(ctx, query, service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list inventory audits: %w", err)
 	}
@@ -261,7 +266,7 @@ func (service *Service) ListInventoryAudits(ctx context.Context) ([]InventoryAud
 	return audits, rows.Err()
 }
 
-func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) (InventoryAuditDetail, error) {
+func (service *Service) InventoryAuditByID(ctx context.Context, auditID string, pages ...platformdb.Page) (InventoryAuditDetail, error) {
 	if service.role == organizations.RoleInspector {
 		return InventoryAuditDetail{}, ErrForbidden
 	}
@@ -271,7 +276,7 @@ func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) 
 	}
 	var detail InventoryAuditDetail
 	organizationID := service.store.OrganizationID()
-	if err := scanInventoryAudit(service.store.DB().QueryRowContext(ctx, auditSelect+`
+	if err := scanInventoryAudit(platformdb.Executor(ctx, service.store.DB()).QueryRowContext(ctx, auditSelect+`
 		WHERE audits.organization_id = ? AND audits.id = ?
 	`+auditGroupBy, organizationID, auditID), &detail.InventoryAudit); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -279,14 +284,18 @@ func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) 
 		}
 		return InventoryAuditDetail{}, fmt.Errorf("load inventory audit: %w", err)
 	}
-	rows, err := service.store.DB().QueryContext(ctx, `
+	query, err := platformdb.PageQuery(`
 		SELECT firearm_id, expected_version, record_number, serial_number, manufacturer, model,
 		       expected_possession_status, expected_location_path,
 		       result, COALESCE(note, ''), COALESCE(checked_at, '')
 		FROM inventory_audit_items
 		WHERE organization_id = ? AND audit_id = ?
 		ORDER BY record_number, firearm_id
-	`, organizationID, auditID)
+	`, pages...)
+	if err != nil {
+		return InventoryAuditDetail{}, err
+	}
+	rows, err := platformdb.Executor(ctx, service.store.DB()).QueryContext(ctx, query, organizationID, auditID)
 	if err != nil {
 		return InventoryAuditDetail{}, fmt.Errorf("load inventory audit items: %w", err)
 	}
@@ -300,6 +309,12 @@ func (service *Service) InventoryAuditByID(ctx context.Context, auditID string) 
 		}
 		detail.Items = append(detail.Items, item)
 	}
+	if !service.role.CanViewLocations() {
+		for i := range detail.Items {
+			detail.Items[i].ExpectedLocationPath = ""
+			detail.Items[i].ExpectedPossessionStatus = ""
+		}
+	}
 	return detail, rows.Err()
 }
 
@@ -312,11 +327,11 @@ func (service *Service) setAuditItemResult(ctx context.Context, auditID, firearm
 		return err
 	}
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin audit item check: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if err := service.requireOpenAudit(ctx, tx, auditID); err != nil {
 		return err
 	}
@@ -335,7 +350,7 @@ func (service *Service) setAuditItemResult(ctx context.Context, auditID, firearm
 	if err := service.appendAudit(ctx, tx, "inventory_audit.item_"+result, "firearm", firearmID, map[string]any{"audit_id": auditID}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commit()
 }
 
 func (service *Service) requireOpenAudit(ctx context.Context, tx *sql.Tx, auditID string) error {

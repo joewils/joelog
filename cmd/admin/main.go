@@ -170,6 +170,20 @@ func run(ctx context.Context, arguments []string) error {
 			return err
 		}
 		return writeJSON(grants)
+	case "revoke-mcp-grants":
+		if len(arguments) < 3 || arguments[1] != "--confirm" {
+			return usageError()
+		}
+		manager, service, err := openAdministration(ctx)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		count, err := service.RevokeAllDelegatedConnections(ctx, strings.Join(arguments[2:], " "), "cli")
+		if err != nil {
+			return err
+		}
+		return writeJSON(map[string]any{"status": "revoked", "revoked_grants": count})
 	case "verify-platform-audit":
 		if len(arguments) != 1 {
 			return usageError()
@@ -270,5 +284,5 @@ func writeJSON(value any) error {
 }
 
 func usageError() error {
-	return errors.New("usage: joeffl-admin migrate | seed-development | seed-demo | reset-demo | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason>")
+	return errors.New("usage: joeffl-admin migrate | seed-development | seed-demo | reset-demo | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason> | revoke-mcp-grants --confirm <reason>")
 }

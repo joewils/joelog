@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joewils/joeffl/internal/organizations"
+	platformdb "github.com/joewils/joeffl/internal/platform/database"
 )
 
 const maxInspectorGrantDuration = 30 * 24 * time.Hour
@@ -78,11 +79,11 @@ func (service *Service) CreateInspectorGrant(ctx context.Context, input Inspecto
 		return InspectorGrant{}, err
 	}
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return InspectorGrant{}, fmt.Errorf("begin inspector grant: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO inspector_grants (organization_id, id, inspector_user_id, starts_at, expires_at, created_by_user_id)
 		VALUES (?, ?, ?, ?, ?, ?)
@@ -115,7 +116,7 @@ func (service *Service) CreateInspectorGrant(ctx context.Context, input Inspecto
 	}); err != nil {
 		return InspectorGrant{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commit(); err != nil {
 		return InspectorGrant{}, fmt.Errorf("commit inspector grant: %w", err)
 	}
 	return InspectorGrant{ID: grantID, InspectorUserID: inspectorID, StartsAt: startsAt.Format(time.RFC3339Nano),
@@ -131,11 +132,11 @@ func (service *Service) RevokeInspectorGrant(ctx context.Context, grantID string
 		return err
 	}
 	organizationID := service.store.OrganizationID()
-	tx, err := service.beginTx(ctx)
+	tx, commit, rollback, err := service.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin inspector grant revocation: %w", err)
 	}
-	defer tx.Rollback()
+	defer rollback()
 	revokedAt := service.now().UTC().Format(time.RFC3339Nano)
 	result, err := tx.ExecContext(ctx, `
 		UPDATE inspector_grants
@@ -151,17 +152,23 @@ func (service *Service) RevokeInspectorGrant(ctx context.Context, grantID string
 	if err := service.appendAudit(ctx, tx, "inspector_grant.revoked", "inspector_grant", grantID, map[string]any{"revoked_at": revokedAt}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commit()
 }
 
-func (service *Service) ListInspectorGrants(ctx context.Context) ([]InspectorGrant, error) {
+func (service *Service) ListInspectorGrants(ctx context.Context, pages ...platformdb.Page) ([]InspectorGrant, error) {
 	if !service.canManageReports() {
 		return nil, ErrForbidden
+	}
+	selected, err := platformdb.PageQuery(`SELECT id FROM inspector_grants
+		WHERE organization_id = ? ORDER BY created_at DESC, id DESC`, pages...)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := service.store.DB().QueryContext(ctx, `
 		SELECT grants.id, grants.inspector_user_id, grants.starts_at, grants.expires_at,
 		       COALESCE(grants.revoked_at, ''), books.id, books.display_name
 		FROM inspector_grants grants
+		JOIN (`+selected+`) selected ON selected.id = grants.id
 		JOIN inspector_grant_books scope
 		  ON scope.organization_id = grants.organization_id
 		 AND scope.grant_id = grants.id
@@ -170,7 +177,7 @@ func (service *Service) ListInspectorGrants(ctx context.Context) ([]InspectorGra
 		 AND books.id = scope.book_id
 		WHERE grants.organization_id = ?
 		ORDER BY grants.created_at DESC, grants.id DESC, books.display_name COLLATE utf8mb4_unicode_ci
-	`, service.store.OrganizationID())
+	`, service.store.OrganizationID(), service.store.OrganizationID())
 	if err != nil {
 		return nil, fmt.Errorf("list inspector grants: %w", err)
 	}
@@ -195,11 +202,11 @@ func (service *Service) ListInspectorGrants(ctx context.Context) ([]InspectorGra
 	return grants, rows.Err()
 }
 
-func (service *Service) InspectorInventory(ctx context.Context) ([]InspectorRecord, error) {
+func (service *Service) InspectorInventory(ctx context.Context, pages ...platformdb.Page) ([]InspectorRecord, error) {
 	if service.role != organizations.RoleInspector {
 		return nil, ErrForbidden
 	}
-	return service.queryInspectorRecords(ctx, "", false)
+	return service.queryInspectorRecords(ctx, "", false, pages...)
 }
 
 func (service *Service) FindInspectorRecord(ctx context.Context, barcodeOrSerial string) (InspectorRecord, error) {
@@ -220,7 +227,7 @@ func (service *Service) FindInspectorRecord(ctx context.Context, barcodeOrSerial
 	return records[0], nil
 }
 
-func (service *Service) queryInspectorRecords(ctx context.Context, value string, exact bool) ([]InspectorRecord, error) {
+func (service *Service) queryInspectorRecords(ctx context.Context, value string, exact bool, pages ...platformdb.Page) ([]InspectorRecord, error) {
 	now := service.now().UTC().Format(time.RFC3339Nano)
 	filter := ""
 	args := []any{service.store.OrganizationID(), service.actorID, now, now}
@@ -228,7 +235,7 @@ func (service *Service) queryInspectorRecords(ctx context.Context, value string,
 		filter = ` AND (records.id = ? OR versions.serial_number = ? COLLATE utf8mb4_unicode_ci)`
 		args = append(args, value, value)
 	}
-	rows, err := service.store.DB().QueryContext(ctx, `
+	query, err := platformdb.PageQuery(`
 		SELECT DISTINCT records.id, records.book_id, books.display_name, records.record_number, records.status,
 		       versions.serial_number, versions.manufacturer, versions.model, versions.caliber,
 		       versions.firearm_type, versions.acquisition_date, COALESCE(versions.disposition_date, '')
@@ -251,7 +258,14 @@ func (service *Service) queryInspectorRecords(ctx context.Context, value string,
 		      <= CAST(REPLACE(REPLACE(?, 'T', ' '), 'Z', '') AS DATETIME(6))
 		  AND CAST(REPLACE(REPLACE(grants.expires_at, 'T', ' '), 'Z', '') AS DATETIME(6))
 		      > CAST(REPLACE(REPLACE(?, 'T', ' '), 'Z', '') AS DATETIME(6))
-	`+filter+` ORDER BY books.display_name COLLATE utf8mb4_unicode_ci, records.record_number`, args...)
+	`+filter+` ORDER BY books.display_name COLLATE utf8mb4_unicode_ci, records.record_number, records.id`, pages...)
+	if err != nil {
+		return nil, err
+	}
+	if exact {
+		query += " LIMIT 1"
+	}
+	rows, err := service.store.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query inspector inventory: %w", err)
 	}
