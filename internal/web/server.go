@@ -51,27 +51,30 @@ type DemoSharer interface {
 }
 
 type Dependencies struct {
-	HealthChecker       HealthChecker
-	Logger              *slog.Logger
-	Auth                *identity.AuthService
-	Organizations       *organizations.Service
-	Collaboration       *organizations.CollaborationService
-	Tenants             TenantStoreProvider
-	DocumentObjects     documents.ObjectStore
-	Mailer              MessageSender
-	PublicBaseURL       string
-	Form4473Key         []byte
-	ExposeDevTokens     bool
-	SecureCookies       bool
-	DemoSharer          DemoSharer
-	ControlDB           *sql.DB
-	MCPEnabled          bool
-	MCPMutationsEnabled bool
-	MCPFormsEnabled     bool
-	StartBackground     func(func(context.Context))
-	MCPClientID         string
-	MCPClientName       string
-	MCPRedirectURI      string
+	HealthChecker         HealthChecker
+	Logger                *slog.Logger
+	Auth                  *identity.AuthService
+	Organizations         *organizations.Service
+	Collaboration         *organizations.CollaborationService
+	Tenants               TenantStoreProvider
+	DocumentObjects       documents.ObjectStore
+	Mailer                MessageSender
+	PublicBaseURL         string
+	Form4473Key           []byte
+	ExposeDevTokens       bool
+	SecureCookies         bool
+	DemoSharer            DemoSharer
+	ControlDB             *sql.DB
+	MCPEnabled            bool
+	MCPMutationsEnabled   bool
+	MCPFormsEnabled       bool
+	StartBackground       func(func(context.Context))
+	MCPClientID           string
+	MCPClientName         string
+	MCPRedirectURI        string
+	MCPDCREnabled         bool
+	MCPDCRMaxClients      int
+	MCPDCRGlobalPerMinute int
 }
 
 func NewServer(dependencies Dependencies) http.Handler {
@@ -99,6 +102,7 @@ func NewServer(dependencies Dependencies) http.Handler {
 	mux.HandleFunc("GET /security", staticPage("security"))
 	mux.HandleFunc("GET /technology", staticPage("technology"))
 	mux.HandleFunc("GET /preview", staticPage("preview"))
+	registerMCPHelp(mux, templates, dependencies.MCPEnabled, dependencies.MCPDCREnabled)
 	var mcpOAuth *delegation.OAuthServer
 	if dependencies.MCPEnabled {
 		if dependencies.ControlDB == nil || dependencies.Organizations == nil || dependencies.Tenants == nil {
@@ -108,6 +112,7 @@ func NewServer(dependencies Dependencies) http.Handler {
 		oauth, err := delegation.NewOAuthServer(
 			dependencies.ControlDB, issuer, issuer+"/mcp",
 			dependencies.MCPClientID, dependencies.MCPClientName, dependencies.MCPRedirectURI,
+			delegation.OAuthOptions{DCREnabled: dependencies.MCPDCREnabled, DCRMaxClients: dependencies.MCPDCRMaxClients, DCRGlobalPerMinute: dependencies.MCPDCRGlobalPerMinute},
 		)
 		if err != nil {
 			panic("initialize MCP delegated authorization: " + err.Error())
@@ -131,6 +136,10 @@ func NewServer(dependencies Dependencies) http.Handler {
 			mux.Handle(method+" /mcp/", mcpHandler)
 		}
 		mux.Handle("POST /oauth/token", mcpHandler)
+		mux.Handle("POST /oauth/revoke", mcpHandler)
+		if dependencies.MCPDCREnabled {
+			mux.Handle("POST /oauth/register", mcpHandler)
+		}
 		mux.Handle("GET /.well-known/oauth-protected-resource/mcp", mcpHandler)
 		mux.Handle("GET /.well-known/oauth-authorization-server", mcpHandler)
 	}
@@ -205,12 +214,26 @@ func newPageData() pageData {
 	}
 }
 
+const defaultSecurityPolicy = "default-src 'self'; font-src 'self' https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; script-src 'self' https://gc.zgo.at; connect-src 'self' https://joelog.goatcounter.com; img-src 'self' data: https://joelog.goatcounter.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		response.Header().Set("Content-Security-Policy", "default-src 'self'; font-src 'self' https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; script-src 'self' https://gc.zgo.at; connect-src 'self' https://joelog.goatcounter.com; img-src 'self' data: https://joelog.goatcounter.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		response.Header().Set("Content-Security-Policy", defaultSecurityPolicy)
 		response.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		response.Header().Set("X-Content-Type-Options", "nosniff")
 		response.Header().Set("X-Frame-Options", "DENY")
 		next.ServeHTTP(response, request)
 	})
+}
+
+// Only consent handlers call this, after validating this request's registration.
+func setMCPConsentPolicy(response http.ResponseWriter, redirect string) {
+	callback, err := delegation.ParseCallback(redirect)
+	if err != nil {
+		panic("validated OAuth callback is invalid")
+	}
+	callback.RawQuery, callback.ForceQuery = "", false
+	response.Header().Set("Content-Security-Policy", defaultSecurityPolicy+" "+strings.ReplaceAll(callback.String(), ";", "%3B"))
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Referrer-Policy", "no-referrer")
 }

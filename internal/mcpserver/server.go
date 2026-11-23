@@ -110,16 +110,26 @@ func New(dependencies Dependencies) (*Server, error) {
 	resourceMetadata := &oauthex.ProtectedResourceMetadata{
 		Resource:               resourceURL,
 		AuthorizationServers:   []string{issuerURL},
-		ScopesSupported:        []string{"identity:read", "organizations:read", "inventory:read"},
+		ScopesSupported:        delegation.SupportedScopes,
 		BearerMethodsSupported: []string{"header"},
 	}
 	mux.Handle("GET /.well-known/oauth-protected-resource/mcp", auth.ProtectedResourceMetadataHandler(resourceMetadata))
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", api.authorizationServerMetadata)
 	mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		if err := dependencies.OAuth.HandleToken(w, r); err != nil {
-			http.Error(w, "OAuth token request failed", http.StatusBadRequest)
+			dependencies.Logger.Error("OAuth token operation failed", "error_type", fmt.Sprintf("%T", err))
+			http.Error(w, "OAuth token request unavailable", http.StatusServiceUnavailable)
 		}
 	})
+	mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if err := dependencies.OAuth.HandleRevocation(w, r); err != nil {
+			dependencies.Logger.Error("OAuth revocation operation failed", "error_type", fmt.Sprintf("%T", err))
+			http.Error(w, "OAuth revocation unavailable", http.StatusServiceUnavailable)
+		}
+	})
+	if dependencies.OAuth.DCREnabled() {
+		mux.Handle("POST /oauth/register", dependencies.OAuth.RegistrationHandler())
+	}
 	requireBearer := auth.RequireBearerToken(dependencies.OAuth.VerifyToken, &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: resourceMetadataURL,
 	})
@@ -148,12 +158,14 @@ func (s *Server) authorizationServerMetadata(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"issuer":                                         s.dependencies.OAuth.Issuer(),
-		"authorization_endpoint":                         s.dependencies.OAuth.Issuer() + "/oauth/authorize",
-		"token_endpoint":                                 s.dependencies.OAuth.Issuer() + "/oauth/token",
+	metadata := map[string]any{
+		"issuer":                 s.dependencies.OAuth.Issuer(),
+		"authorization_endpoint": s.dependencies.OAuth.Issuer() + "/oauth/authorize",
+		"token_endpoint":         s.dependencies.OAuth.Issuer() + "/oauth/token",
+		"revocation_endpoint":    s.dependencies.OAuth.Issuer() + "/oauth/revoke",
+		"revocation_endpoint_auth_methods_supported":     []string{"none"},
 		"response_types_supported":                       []string{"code"},
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":               []string{"S256"},
@@ -161,7 +173,11 @@ func (s *Server) authorizationServerMetadata(w http.ResponseWriter, r *http.Requ
 		"resource_parameter_supported":                   true,
 		"authorization_response_iss_parameter_supported": true,
 		"scopes_supported":                               delegation.SupportedScopes,
-	})
+	}
+	if s.dependencies.OAuth.DCREnabled() {
+		metadata["registration_endpoint"] = s.dependencies.OAuth.Issuer() + "/oauth/register"
+	}
+	_ = json.NewEncoder(w).Encode(metadata)
 }
 
 func (s *Server) canonicalHostOnly(next http.Handler) http.Handler {
@@ -173,7 +189,7 @@ func (s *Server) canonicalHostOnly(next http.Handler) http.Handler {
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" &&
-			(r.URL.Path == "/mcp" || r.URL.Path == "/oauth/token") {
+			(r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/oauth/")) {
 			http.Error(w, "browser-origin requests are not supported", http.StatusForbidden)
 			return
 		}

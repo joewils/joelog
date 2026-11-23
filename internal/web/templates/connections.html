@@ -4,51 +4,73 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Connected clients · JoeLog</title>
+  <title>Connected clients | JoeLog</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&amp;family=Inter:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body>
-  <main class="auth-shell">
-    <section class="auth-card" aria-labelledby="connections-title">
-      <h1 id="connections-title">Connected clients</h1>
-      <p>These clients may access only the collections and capabilities you approved. Credentials are never shown here.</p>
-      {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
-      <form method="post" action="/account/connections/revoke-all">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <label>Password <input name="reauth_password" type="password" autocomplete="current-password" required></label>
-        <label>MFA code, if enabled <input name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code"></label>
-        <button type="submit">Revoke all connections</button>
-      </form>
-      {{if .Connections}}
-        {{range .Connections}}
-        <article class="card">
-          <h2>{{.ClientName}}</h2>
-          <p>Connected {{.CreatedAt}} · expires {{.ExpiresAt}}</p>
-          <p>Status: {{if .Revoked}}revoked{{else if .Expired}}expired{{else}}active{{end}}</p>
-          <p>Capabilities: {{range $index, $scope := .Scopes}}{{if $index}}, {{end}}{{$scope}}{{end}}</p>
-          <p>Collections: {{range $index, $org := .OrganizationIDs}}{{if $index}}, {{end}}{{$org}}{{end}}</p>
-          {{if and (not .Revoked) (not .Expired)}}
-          <form method="post" action="/account/connections/{{.ID}}/revoke">
-            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <label>Password <input name="reauth_password" type="password" autocomplete="current-password" required></label>
-            <label>MFA code, if enabled <input name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code"></label>
-            <button type="submit">Revoke connection</button>
-          </form>
-          {{end}}
-        </article>
+<body class="flex min-h-screen flex-col bg-stone-100 font-sans text-zinc-950 antialiased">
+  <main class="mx-auto w-full max-w-3xl flex-1 px-5 py-12" aria-labelledby="connections-title">
+    <a class="font-serif text-2xl font-semibold" href="/app">JoeLog</a>
+    <h1 id="connections-title" class="mt-8 text-3xl font-semibold sm:text-4xl">Connected clients</h1>
+    <p class="mt-3 text-zinc-600">Each connection has its own approved collections and capabilities. Credentials are never shown here. <a class="font-semibold underline" href="/help/mcp">Connection help</a></p>
+    {{if .Message}}<p class="mt-6 border-l-4 border-amber-500 bg-amber-50 p-4 text-sm" role="status">{{.Message}}</p>{{end}}
+    <div class="mt-8 space-y-6">
+    {{range .Connections}}
+      <article class="break-words border border-zinc-300 bg-white p-6 shadow-[6px_6px_0_#18181b] sm:p-8">
+        <h2 class="text-xl font-semibold">{{.ClientName}}</h2>
+        <p class="mt-2 text-sm text-zinc-600">Connected {{.CreatedAt}} &middot; expires {{.ExpiresAt}}</p>
+        <p class="mt-2 text-sm font-semibold">Status: {{if .Revoked}}revoked{{else if .Expired}}expired{{else if .ClientDisabled}}client disabled by operator{{else}}active{{end}}</p>
+        <dl class="mt-4 space-y-3 text-sm">
+          <div><dt class="font-semibold">Client ID</dt><dd class="break-all font-mono">{{.ClientID}}</dd></div>
+          <div><dt class="font-semibold">Connection ID</dt><dd class="break-all font-mono">{{.ID}}</dd></div>
+          <div><dt class="font-semibold">Capabilities</dt><dd>{{range $index, $scope := .Scopes}}{{if $index}}, {{end}}{{$scope}}{{end}}</dd></div>
+          <div><dt class="font-semibold">Collections</dt><dd class="break-all">{{range $index, $org := .OrganizationIDs}}{{if $index}}, {{end}}{{$org}}{{else}}None{{end}}</dd></div>
+        </dl>
+        {{if and (not .Revoked) (not .Expired)}}
+        <form class="mt-6 space-y-4 border-t border-zinc-200 pt-6" method="post" action="/account/connections/{{.ID}}/revoke">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <div class="grid gap-4 sm:grid-cols-2">
+            <label class="block min-w-0 text-sm font-semibold">Password
+              <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="reauth_password" type="password" autocomplete="current-password" required>
+            </label>
+            <label class="block min-w-0 text-sm font-semibold">MFA code, if enabled
+              <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code">
+            </label>
+          </div>
+          <button class="border border-zinc-950 bg-white px-4 py-2 text-sm font-semibold hover:bg-amber-50" type="submit">Revoke connection</button>
+        </form>
         {{end}}
-      {{else}}
-        <p>No remote clients are connected to your account.</p>
-      {{end}}
-      {{if gt .TotalPages 1}}
-      <nav aria-label="Connected-client pages">
-        {{if .HasPrevious}}<a href="/account/connections?page={{.PreviousPage}}">Previous</a>{{end}}
-        <span>Page {{.Page}} of {{.TotalPages}}</span>
-        {{if .HasNext}}<a href="/account/connections?page={{.NextPage}}">Next</a>{{end}}
-      </nav>
-      {{end}}
-      <p><a href="/app">Return to JoeLog</a></p>
+      </article>
+    {{else}}
+      <p class="border border-zinc-300 bg-white p-6">No remote clients are connected to your account.</p>
+    {{end}}
+    </div>
+    {{if gt .TotalPages 1}}
+    <nav class="mt-8 flex flex-wrap items-center gap-4 text-sm" aria-label="Connected-client pages">
+      {{if .HasPrevious}}<a class="font-semibold underline" href="/account/connections?page={{.PreviousPage}}">Previous</a>{{end}}
+      <span>Page {{.Page}} of {{.TotalPages}}</span>
+      {{if .HasNext}}<a class="font-semibold underline" href="/account/connections?page={{.NextPage}}">Next</a>{{end}}
+    </nav>
+    {{end}}
+    <section class="mt-8 border border-zinc-300 bg-white p-6 sm:p-8" aria-labelledby="revoke-all-title">
+      <h2 id="revoke-all-title" class="text-xl font-semibold">Revoke all connections</h2>
+      <p class="mt-2 text-sm text-zinc-600">This stops every remote client from accessing your account. It does not erase data already shared with a provider. Re-enter your password and current MFA code, if enabled.</p>
+      <form class="mt-5 space-y-4" method="post" action="/account/connections/revoke-all">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <div class="grid gap-4 sm:grid-cols-2">
+          <label class="block min-w-0 text-sm font-semibold">Password
+            <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" name="reauth_password" type="password" autocomplete="current-password" required>
+          </label>
+          <label class="block min-w-0 text-sm font-semibold">MFA code, if enabled
+            <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code">
+          </label>
+        </div>
+        <button class="border border-red-800 bg-red-50 px-4 py-2 text-sm font-semibold text-red-900" type="submit">Revoke all connections</button>
+      </form>
     </section>
+    <p class="mt-8 text-sm"><a class="font-semibold underline" href="/app">Return to JoeLog</a></p>
   </main>
   {{template "legal-footer" .}}
 </body>

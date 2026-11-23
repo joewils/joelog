@@ -24,7 +24,7 @@ func TestSDKReportAndAuditWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := issueCollectionTestToken(t, f.api.dependencies.OAuth, f.info.UserID, grant.ID, "http://127.0.0.1:8765/callback")
+	token := issueCollectionTestToken(t, f.api.dependencies.OAuth, grant, "http://127.0.0.1:8765/callback")
 	handler, err := New(f.api.dependencies)
 	if err != nil {
 		t.Fatal(err)

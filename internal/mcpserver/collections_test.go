@@ -70,7 +70,7 @@ func TestSDKCollectionToolsAndLiveRevocation(t *testing.T) {
 	}
 	const issuer = "https://mcp.example.test"
 	const redirect = "http://127.0.0.1:8765/callback"
-	oauth, err := delegation.NewOAuthServer(manager.Control(), issuer, issuer+"/mcp", "sdk-test", "SDK Test", redirect)
+	oauth, err := newTestOAuthServer(manager.Control(), issuer, issuer+"/mcp", "sdk-test", "SDK Test", redirect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,9 +78,9 @@ func TestSDKCollectionToolsAndLiveRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := issueCollectionTestToken(t, oauth, user.ID, grant.ID, redirect)
+	token := issueCollectionTestToken(t, oauth, grant, redirect)
 	handler, err := New(Dependencies{OAuth: oauth, Organizations: orgService, Tenants: manager,
-		DB: manager.Control(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		DB: manager.Control(), Objects: artifactObjects{}, MutationsEnabled: true, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,12 +94,37 @@ func TestSDKCollectionToolsAndLiveRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	tools, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
+	discovered := make(map[string]*mcp.Tool)
+	params := &mcp.ListToolsParams{}
+	for page := 0; ; page++ {
+		if page >= 10 {
+			t.Fatal("tool pagination did not terminate")
+		}
+		tools, err := session.ListTools(ctx, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tools.Tools) > 50 {
+			t.Fatal("tool page exceeded the advertised page size")
+		}
+		for _, tool := range tools.Tools {
+			if _, duplicate := discovered[tool.Name]; duplicate {
+				t.Fatalf("duplicate tool across pages: %s", tool.Name)
+			}
+			discovered[tool.Name] = tool
+		}
+		if tools.NextCursor == "" {
+			break
+		}
+		params.Cursor = tools.NextCursor
 	}
-	if len(tools.Tools) < 15 {
-		t.Fatalf("tool discovery: count=%d", len(tools.Tools))
+	if len(discovered) <= 50 {
+		t.Fatalf("tool discovery did not exercise pagination: count=%d", len(discovered))
+	}
+	for _, name := range []string{"current_access", "list_organizations", "inventory_acquire", "inventory_dispose", "documents_commit_upload", "team_list"} {
+		if discovered[name] == nil {
+			t.Errorf("complete paginated discovery omitted %s", name)
+		}
 	}
 	call := func(name string, args map[string]any) (*mcp.CallToolResult, toolEnvelope) {
 		t.Helper()
@@ -193,18 +218,18 @@ func TestSDKCollectionToolsAndLiveRevocation(t *testing.T) {
 	}
 }
 
-func issueCollectionTestToken(t *testing.T, oauth *delegation.OAuthServer, userID, grantID, redirect string) string {
+func issueCollectionTestToken(t *testing.T, oauth *delegation.OAuthServer, grant delegation.Grant, redirect string) string {
 	t.Helper()
 	verifier := strings.Repeat("a", 43)
 	digest := sha256.Sum256([]byte(verifier))
 	query := url.Values{
-		"client_id": {oauth.ClientID()}, "response_type": {"code"}, "redirect_uri": {redirect},
-		"scope": {"identity:read"}, "state": {"sdk-test-state"},
+		"client_id": {grant.ClientID}, "response_type": {"code"}, "redirect_uri": {redirect},
+		"scope": {strings.Join(grant.Scopes, " ")}, "state": {"sdk-test-state"},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(digest[:])},
 		"code_challenge_method": {"S256"}, "resource": {oauth.Resource()},
 	}
 	response := httptest.NewRecorder()
-	if err := oauth.Authorize(response, httptest.NewRequest(http.MethodGet, oauth.Issuer()+"/oauth/authorize?"+query.Encode(), nil), userID, grantID); err != nil {
+	if err := oauth.Authorize(response, httptest.NewRequest(http.MethodGet, oauth.Issuer()+"/oauth/authorize?"+query.Encode(), nil), grant.UserID, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	location, err := url.Parse(response.Header().Get("Location"))
@@ -212,7 +237,7 @@ func issueCollectionTestToken(t *testing.T, oauth *delegation.OAuthServer, userI
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, oauth.Issuer()+"/oauth/token", strings.NewReader(url.Values{
-		"client_id": {oauth.ClientID()}, "grant_type": {"authorization_code"},
+		"client_id": {grant.ClientID}, "grant_type": {"authorization_code"},
 		"code": {location.Query().Get("code")}, "code_verifier": {verifier},
 		"redirect_uri": {redirect}, "resource": {oauth.Resource()},
 	}.Encode()))

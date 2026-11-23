@@ -129,13 +129,16 @@ func main() {
 				work(shutdownContext)
 			}()
 		},
-		ControlDB:           databaseManager.Control(),
-		MCPEnabled:          cfg.MCPEnabled,
-		MCPMutationsEnabled: cfg.MCPMutationsEnabled,
-		MCPFormsEnabled:     cfg.MCPFormsEnabled,
-		MCPClientID:         cfg.MCPClientID,
-		MCPClientName:       cfg.MCPClientName,
-		MCPRedirectURI:      cfg.MCPRedirectURI,
+		ControlDB:             databaseManager.Control(),
+		MCPEnabled:            cfg.MCPEnabled,
+		MCPMutationsEnabled:   cfg.MCPMutationsEnabled,
+		MCPFormsEnabled:       cfg.MCPFormsEnabled,
+		MCPClientID:           cfg.MCPClientID,
+		MCPClientName:         cfg.MCPClientName,
+		MCPRedirectURI:        cfg.MCPRedirectURI,
+		MCPDCREnabled:         cfg.MCPDCREnabled,
+		MCPDCRMaxClients:      cfg.MCPDCRMaxClients,
+		MCPDCRGlobalPerMinute: cfg.MCPDCRGlobalPerMinute,
 	})
 	var rootHandler http.Handler = publicHandler
 	if cfg.AdminHost != "" {

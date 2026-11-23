@@ -4,17 +4,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Authorize {{.ClientName}} · JoeLog</title>
+  <title>Authorize {{.ClientName}} | JoeLog</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body>
-  <main class="auth-shell">
-    <section class="auth-card" aria-labelledby="consent-title">
-      <h1 id="consent-title">Authorize {{.ClientName}}</h1>
-      <p>This client will act as you. Choose the exact collections and capabilities it may use. Write access allows real changes to your records. Access expires after 30 days and can be revoked in your account.</p>
-      {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
-      <form method="post" action="/oauth/authorize">
+<body class="flex min-h-screen flex-col bg-stone-100 font-sans text-zinc-950 antialiased">
+  <main class="mx-auto w-full max-w-3xl flex-1 px-5 py-12" aria-labelledby="consent-title">
+    <a class="font-serif text-2xl font-semibold" href="/app">JoeLog</a>
+    <h1 id="consent-title" class="mt-8 break-words text-3xl font-semibold sm:text-4xl">Authorize {{.ClientName}}</h1>
+    <p class="mt-3 text-zinc-600">This client will act as you. Choose the exact collections and capabilities it may use.</p>
+    <section class="mt-8 border border-zinc-300 bg-white p-6 shadow-[6px_6px_0_#18181b] sm:p-8" aria-label="Connection permissions">
+      <p class="mb-3 break-words text-sm text-zinc-700">Return destination: <strong>{{.CallbackHost}}</strong>. {{if .ClientUnverified}}The client name is supplied by the requesting app, not a verified vendor identity.{{end}}</p>
+      <p class="mb-6 border-l-2 border-amber-500 bg-amber-50 p-4 text-sm text-zinc-700">Write access allows real changes to your records. Access expires after 30 days and can be revoked under <a class="underline" href="/account/connections">Connected clients</a>. <a class="underline" href="/help/mcp">Connection help</a></p>
+      {{if .Error}}<p class="mb-6 border-l-4 border-red-600 bg-red-50 p-3 text-sm text-red-900" role="alert">{{.Error}}</p>{{end}}
+      <form method="post" action="/oauth/authorize" class="space-y-8">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="consent_token" value="{{.ConsentToken}}">
         <input type="hidden" name="client_id" value="{{.ClientID}}">
         <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
         <input type="hidden" name="response_type" value="code">
@@ -23,39 +30,49 @@
         <input type="hidden" name="code_challenge_method" value="S256">
         <input type="hidden" name="resource" value="{{.Resource}}">
         {{range .RequestedScopes}}<input type="hidden" name="requested_scope" value="{{.}}">{{end}}
-        <fieldset>
-          <legend>Capabilities</legend>
-          {{range .Scopes}}
-          <label class="checkbox-row">
-            <input type="checkbox" name="scope" value="{{.Name}}">
-            <span><strong>{{.Label}}</strong><br><small>{{.Description}}</small></span>
-          </label>
-          {{end}}
+        <fieldset class="min-w-0">
+          <legend class="text-lg font-semibold">Capabilities</legend>
+          <div class="mt-4 grid gap-3 sm:grid-cols-2">
+            {{range .Scopes}}
+            <label class="flex min-w-0 cursor-pointer items-start gap-3 border border-zinc-300 p-4 hover:bg-amber-50">
+              <input class="mt-1 h-4 w-4 shrink-0 accent-amber-500" type="checkbox" name="scope" value="{{.Name}}">
+              <span class="min-w-0 break-words text-sm"><strong class="block font-semibold">{{.Label}}</strong><span class="mt-1 block text-zinc-600">{{.Description}}</span></span>
+            </label>
+            {{end}}
+          </div>
         </fieldset>
         {{if .Organizations}}
-        <fieldset>
-          <legend>Collections</legend>
-          {{range .Organizations}}
-          <label class="checkbox-row">
-            <input type="checkbox" name="organization_ids" value="{{.ID}}">
-            <span>{{.Name}} <small>({{.Role}})</small></span>
-          </label>
-          {{end}}
+        <fieldset class="min-w-0 border-t border-zinc-200 pt-6">
+          <legend class="text-lg font-semibold">Collections</legend>
+          <div class="mt-4 grid gap-3">
+            {{range .Organizations}}
+            <label class="flex min-w-0 cursor-pointer items-start gap-3 border border-zinc-300 p-4 hover:bg-amber-50">
+              <input class="mt-1 h-4 w-4 shrink-0 accent-amber-500" type="checkbox" name="organization_ids" value="{{.ID}}">
+              <span class="min-w-0 break-words text-sm"><strong class="block font-semibold">{{.Name}}</strong><span class="mt-1 block text-zinc-600">{{.Role}}</span></span>
+            </label>
+            {{end}}
+          </div>
         </fieldset>
         {{else}}
-        <p>You do not currently have an accessible collection. Organization access cannot be granted.</p>
+        <p class="border border-zinc-300 bg-stone-100 p-4 text-sm text-zinc-600">You do not currently have an accessible collection. Organization access cannot be granted.</p>
         {{end}}
-        <fieldset>
-          <legend>Confirm your identity</legend>
-          <label for="reauth-password">Password</label>
-          <input id="reauth-password" name="reauth_password" type="password" autocomplete="current-password" required>
-          <label for="reauth-mfa">MFA code, if enabled</label>
-          <input id="reauth-mfa" name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code">
-          <p><small>Re-enter your password and, when enabled, a current MFA code to authorize this connection.</small></p>
+        <fieldset class="min-w-0 border-t border-zinc-200 pt-6">
+          <legend class="text-lg font-semibold">Confirm your identity</legend>
+          <div class="mt-4 grid gap-5 sm:grid-cols-2">
+            <label class="block min-w-0 text-sm font-semibold" for="reauth-password">Password
+              <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-normal" id="reauth-password" name="reauth_password" type="password" autocomplete="current-password" aria-describedby="reauth-help" required>
+            </label>
+            <label class="block min-w-0 text-sm font-semibold" for="reauth-mfa">MFA code <span class="font-normal text-zinc-600">(if enabled)</span>
+              <input class="mt-2 w-full border border-zinc-400 px-3 py-2 font-mono font-normal" id="reauth-mfa" name="reauth_mfa" inputmode="numeric" autocomplete="one-time-code" aria-describedby="reauth-help">
+            </label>
+          </div>
+          <p id="reauth-help" class="mt-3 text-sm text-zinc-600">Re-enter your password and, when enabled, a current MFA code to authorize this connection.</p>
         </fieldset>
-        <button type="submit">Authorize selected access</button>
+        <div class="flex flex-col gap-5 border-t border-zinc-200 pt-6 sm:flex-row sm:items-center">
+          <button class="w-full border border-zinc-950 bg-amber-400 px-4 py-3 font-semibold shadow-[3px_3px_0_#18181b] sm:w-auto" type="submit">Authorize selected access</button>
+          <button class="text-center text-sm font-semibold text-zinc-600 underline hover:text-zinc-950" name="decision" value="deny" type="submit" formnovalidate>Decline connection</button>
+        </div>
       </form>
-      <p><a href="/app">Cancel and return to JoeLog</a></p>
     </section>
   </main>
   {{template "legal-footer" .}}

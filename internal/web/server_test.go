@@ -29,6 +29,59 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+func TestSecurityHeadersScopeOAuthCallbackToConsent(t *testing.T) {
+	const callback = "https://claude.ai/api/mcp/auth_callback"
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		redirectURI string
+		formAction  string
+	}{
+		{"consent page", http.MethodGet, "/oauth/authorize", callback, "form-action 'self' " + callback},
+		{"consent submission", http.MethodPost, "/oauth/authorize", callback, "form-action 'self' " + callback},
+		{"untrusted query callback", http.MethodGet, "/oauth/authorize?redirect_uri=https://attacker.example/callback", callback, "form-action 'self' " + callback},
+		{"callback query excluded", http.MethodGet, "/oauth/authorize", callback + "?tenant=pilot%3Bscript-src%3D%2A", "form-action 'self' " + callback},
+		{"callback semicolon encoded", http.MethodGet, "/oauth/authorize", callback + ";pilot", "form-action 'self' " + callback + "%3Bpilot"},
+		{"local development callback", http.MethodGet, "/oauth/authorize", "http://127.0.0.1:8765/callback", "form-action 'self' http://127.0.0.1:8765/callback"},
+		{"login page", http.MethodGet, "/login", callback, "form-action 'self'"},
+		{"login submission", http.MethodPost, "/login", callback, "form-action 'self'"},
+		{"token endpoint", http.MethodPost, "/oauth/token", callback, "form-action 'self'"},
+		{"other consent method", http.MethodDelete, "/oauth/authorize", callback, "form-action 'self'"},
+		{"consent trailing slash", http.MethodGet, "/oauth/authorize/", callback, "form-action 'self'"},
+		{"home page", http.MethodGet, "/", callback, "form-action 'self'"},
+		{"MCP disabled", http.MethodGet, "/oauth/authorize", "", "form-action 'self'"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler := securityHeaders(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+				if strings.Split(test.path, "?")[0] == "/oauth/authorize" && (test.method == http.MethodGet || test.method == http.MethodPost) && test.redirectURI != "" {
+					setMCPConsentPolicy(response, test.redirectURI)
+				}
+				response.WriteHeader(http.StatusNoContent)
+			}))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(test.method, test.path, nil))
+			policy := response.Header().Get("Content-Security-Policy")
+			directives := strings.Split(policy, "; ")
+			if got := directives[len(directives)-1]; got != test.formAction {
+				t.Errorf("form-action = %q, want %q", got, test.formAction)
+			}
+			for _, directive := range []string{
+				"default-src 'self'", "script-src 'self' https://gc.zgo.at",
+				"frame-ancestors 'none'", "base-uri 'self'",
+			} {
+				if !strings.Contains(policy, directive+";") {
+					t.Errorf("policy missing unchanged directive %q: %s", directive, policy)
+				}
+			}
+			if response.Header().Get("X-Frame-Options") != "DENY" {
+				t.Error("frame protection changed")
+			}
+		})
+	}
+}
+
 func TestWelcomePage(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	response := httptest.NewRecorder()
@@ -52,7 +105,7 @@ func TestWelcomePage(t *testing.T) {
 	for _, content := range []string{
 		`href="#mcp"`, `id="mcp"`, `aria-labelledby="mcp-heading"`,
 		"Native MCP integration", "Model Context Protocol (MCP)", "native headless interface",
-		"Build a connected collection", "Controlled rollout with pre-registered, compatible clients",
+		"Build a connected collection", "Controlled rollout with compatible clients", `href="/help/mcp"`,
 		"Legal attestations and account-security ceremonies stay human-controlled",
 	} {
 		if !strings.Contains(response.Body.String(), content) {

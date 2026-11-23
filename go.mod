@@ -13,6 +13,7 @@ require (
 	github.com/phpdave11/gofpdf v1.4.2
 	github.com/pquerna/otp v1.4.0
 	github.com/pressly/goose/v3 v3.23.1
+	github.com/yuin/goldmark v1.7.13
 	golang.org/x/crypto v0.51.0
 )
 

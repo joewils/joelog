@@ -2,8 +2,11 @@ package delegation
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +75,7 @@ type Grant struct {
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
 	RevokedAt       sql.NullInt64
+	ClientDisabled  bool
 }
 
 type GrantPage struct {
@@ -90,6 +95,15 @@ type OAuthServer struct {
 	redirect   string
 	resource   string
 	issuer     string
+	options    OAuthOptions
+	consentKey [32]byte
+	dcrGuard   *RequestGuard
+}
+
+type OAuthOptions struct {
+	DCREnabled         bool
+	DCRMaxClients      int
+	DCRGlobalPerMinute int
 }
 
 type grantContextKey struct{}
@@ -102,19 +116,55 @@ func WithAuthorizedUser(ctx context.Context, userID, grantID string) context.Con
 	return context.WithValue(ctx, grantContextKey{}, grantID)
 }
 
-func NewOAuthServer(db *sql.DB, issuer, resource, clientID, clientName, redirectURI string) (*OAuthServer, error) {
+func NewOAuthServer(db *sql.DB, issuer, resource, clientID, clientName, redirectURI string, options ...OAuthOptions) (*OAuthServer, error) {
 	if db == nil {
 		return nil, errors.New("OAuth database must not be nil")
 	}
-	if issuer == "" || resource == "" || clientID == "" || clientName == "" || redirectURI == "" {
-		return nil, errors.New("OAuth issuer, resource, client, and redirect URI are required")
+	origin, err := url.Parse(issuer)
+	if err != nil || origin.Host == "" || (origin.Scheme != "https" && origin.Scheme != "http") ||
+		origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" ||
+		resource != issuer+"/mcp" {
+		return nil, errors.New("OAuth issuer and canonical MCP resource are required")
 	}
-
+	opts := OAuthOptions{DCRMaxClients: 10000, DCRGlobalPerMinute: 120}
+	if len(options) > 1 {
+		return nil, errors.New("only one OAuth options value is permitted")
+	}
+	if len(options) == 1 {
+		opts = options[0]
+		if opts.DCRMaxClients == 0 {
+			opts.DCRMaxClients = 10000
+		}
+		if opts.DCRGlobalPerMinute == 0 {
+			opts.DCRGlobalPerMinute = 120
+		}
+	}
+	if opts.DCRMaxClients < 1 || opts.DCRGlobalPerMinute < 1 {
+		return nil, errors.New("OAuth registration budgets must be positive")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if clientID != "" || clientName != "" || redirectURI != "" {
+		client, err := LoadClient(ctx, db, clientID)
+		if err != nil {
+			return nil, fmt.Errorf("legacy OAuth registration missing; run joeffl-admin import-mcp-client before startup: %w", err)
+		}
+		if client.Source != "legacy" || client.Name != clientName || !slicesEqualRedirect(client.RedirectURIs, redirectURI) {
+			return nil, errors.New("legacy OAuth configuration conflicts with the persistent registration")
+		}
+	}
+	if !opts.DCREnabled {
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_oauth_clients WHERE disabled_at IS NULL`).Scan(&count); err != nil {
+			return nil, fmt.Errorf("check enabled OAuth registrations: %w", err)
+		}
+		if count == 0 {
+			return nil, errors.New("MCP requires an enabled registered OAuth client when DCR is disabled")
+		}
+	}
 	manager := manage.NewManager()
-	manager.MapClientStorage(clientStore{client: &models.Client{
-		ID: clientID, Domain: redirectURI, Public: true,
-	}})
-	store := &sqlTokenStore{db: db}
+	manager.MapClientStorage(clientStore{db: db})
+	store := &sqlTokenStore{db: db, resource: resource}
 	manager.MapTokenStorage(store)
 	manager.MapAuthorizeGenerate(generates.NewAuthorizeGenerate())
 	manager.MapAccessGenerate(generates.NewAccessGenerate())
@@ -130,7 +180,8 @@ func NewOAuthServer(db *sql.DB, issuer, resource, clientID, clientName, redirect
 		IsRemoveAccess: false, IsRemoveRefreshing: true,
 	})
 	manager.SetValidateURIHandler(func(baseURI, redirectURI string) error {
-		if baseURI != redirectURI {
+		var client Client
+		if err := json.Unmarshal([]byte(baseURI), &client); err != nil || !client.AllowsRedirect(redirectURI) {
 			return oautherrors.ErrInvalidRedirectURI
 		}
 		return nil
@@ -147,14 +198,15 @@ func NewOAuthServer(db *sql.DB, issuer, resource, clientID, clientName, redirect
 		return nil
 	})
 	provider.ClientInfoHandler = func(r *http.Request) (string, string, error) {
-		client := r.FormValue("client_id")
-		if client != clientID {
+		client, err := LoadClient(r.Context(), db, r.FormValue("client_id"))
+		if err != nil || client.DisabledAt.Valid || client.AuthMethod != "none" ||
+			r.Header.Get("Authorization") != "" || r.FormValue("client_secret") != "" {
 			return "", "", oautherrors.ErrInvalidClient
 		}
-		return client, "", nil
+		return client.ID, "", nil
 	}
 	provider.ClientAuthorizedHandler = func(id string, grant oauth2.GrantType) (bool, error) {
-		return id == clientID && (grant == oauth2.AuthorizationCode || grant == oauth2.Refreshing), nil
+		return grant == oauth2.AuthorizationCode || grant == oauth2.Refreshing, nil
 	}
 	provider.UserAuthorizationHandler = func(_ http.ResponseWriter, r *http.Request) (string, error) {
 		userID, _ := r.Context().Value(userContextKey{}).(string)
@@ -175,14 +227,17 @@ func NewOAuthServer(db *sql.DB, issuer, resource, clientID, clientName, redirect
 		return strings.Join(scopeSet(grant.Scopes, grantID), " "), nil
 	}
 	provider.ClientScopeHandler = func(tgr *oauth2.TokenGenerateRequest) (bool, error) {
-		return tgr.ClientID == clientID, nil
-	}
-	provider.RefreshingValidationHandler = func(ti oauth2.TokenInfo) (bool, error) {
-		grantID := grantIDFromScope(ti.GetScope())
-		if grantID == "" {
-			return false, nil
+		client, err := LoadClient(tgr.Request.Context(), db, tgr.ClientID)
+		if err != nil || client.DisabledAt.Valid {
+			return false, err
 		}
-		return grantIsActive(context.Background(), db, grantID, ti.GetUserID(), ti.GetClientID())
+		var scopes []string
+		for _, scope := range strings.Fields(tgr.Scope) {
+			if scope != resourceScope && !strings.HasPrefix(scope, grantScopePrefix) {
+				scopes = append(scopes, scope)
+			}
+		}
+		return client.AllowsScopes(scopes), nil
 	}
 	provider.RefreshingScopeHandler = func(tgr *oauth2.TokenGenerateRequest, oldScope string) (bool, error) {
 		if tgr.Scope == "" {
@@ -191,11 +246,20 @@ func NewOAuthServer(db *sql.DB, issuer, resource, clientID, clientName, redirect
 		return tgr.Scope == oldScope, nil
 	}
 
-	return &OAuthServer{
+	s := &OAuthServer{
 		db: db, provider: provider, manager: manager,
 		clientID: clientID, clientName: clientName, redirect: redirectURI,
 		resource: resource, issuer: issuer,
-	}, nil
+		options: opts, dcrGuard: NewRequestGuard(30, 8),
+	}
+	if _, err := rand.Read(s.consentKey[:]); err != nil {
+		return nil, fmt.Errorf("generate OAuth consent integrity key: %w", err)
+	}
+	return s, nil
+}
+
+func slicesEqualRedirect(redirects []string, redirect string) bool {
+	return len(redirects) == 1 && redirects[0] == redirect
 }
 
 func (s *OAuthServer) ClientID() string    { return s.clientID }
@@ -203,6 +267,7 @@ func (s *OAuthServer) ClientName() string  { return s.clientName }
 func (s *OAuthServer) RedirectURI() string { return s.redirect }
 func (s *OAuthServer) Resource() string    { return s.resource }
 func (s *OAuthServer) Issuer() string      { return s.issuer }
+func (s *OAuthServer) DCREnabled() bool    { return s.options.DCREnabled }
 
 // ValidateAuthorizationRequest verifies all client-controlled authorization
 // parameters before the consent screen renders them.
@@ -210,31 +275,111 @@ func (s *OAuthServer) ValidateAuthorizationRequest(r *http.Request) ([]string, e
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return nil, oautherrors.ErrInvalidRequest
 	}
+	if err := r.ParseForm(); err != nil {
+		return nil, oautherrors.ErrInvalidRequest
+	}
+	for _, field := range []string{"client_id", "redirect_uri", "response_type", "state", "resource", "code_challenge", "code_challenge_method"} {
+		if len(r.Form[field]) != 1 {
+			return nil, oautherrors.ErrInvalidRequest
+		}
+	}
+	if r.Method == http.MethodGet && len(r.Form["scope"]) > 1 {
+		return nil, oautherrors.ErrInvalidRequest
+	}
 	req, err := s.provider.ValidationAuthorizeRequest(r)
 	if err != nil {
 		return nil, err
 	}
-	if req.ClientID != s.clientID || req.ResponseType != oauth2.Code ||
-		req.RedirectURI != s.redirect || req.CodeChallengeMethod != oauth2.CodeChallengeS256 ||
+	client, err := s.AuthorizationClient(r)
+	if err != nil {
+		return nil, err
+	}
+	challenge, challengeErr := base64.RawURLEncoding.DecodeString(req.CodeChallenge)
+	if req.ResponseType != oauth2.Code || req.CodeChallengeMethod != oauth2.CodeChallengeS256 ||
+		challengeErr != nil || len(challenge) != sha256.Size ||
 		r.FormValue("resource") != s.resource || req.State == "" || len(req.State) > 1024 {
 		return nil, oautherrors.ErrInvalidRequest
 	}
 	requested := strings.Fields(req.Scope)
-	for _, scope := range requested {
-		if !isSupportedScope(scope) {
-			return nil, oautherrors.ErrInvalidScope
+	if r.Method == http.MethodPost && len(r.PostForm["requested_scope"]) != 0 {
+		requested = canonicalSet(r.PostForm["requested_scope"])
+	}
+	if len(requested) == 0 {
+		for _, scope := range []string{"identity:read", "organizations:read", "inventory:read"} {
+			if client.AllowsScopes([]string{scope}) {
+				requested = append(requested, scope)
+			}
 		}
 	}
-	return requested, nil
+	if len(requested) == 0 || !client.AllowsScopes(requested) {
+		return nil, oautherrors.ErrInvalidScope
+	}
+	return canonicalSet(requested), nil
+}
+
+func (s *OAuthServer) AuthorizationClient(r *http.Request) (Client, error) {
+	client, err := LoadClient(r.Context(), s.db, r.FormValue("client_id"))
+	if err != nil || client.DisabledAt.Valid || !client.AllowsRedirect(r.FormValue("redirect_uri")) {
+		return Client{}, oautherrors.ErrInvalidClient
+	}
+	return client, nil
+}
+
+func (s *OAuthServer) consentSignature(r *http.Request, userID, expires string) ([]byte, error) {
+	scopes, err := s.ValidateAuthorizationRequest(r)
+	if err != nil {
+		return nil, err
+	}
+	values := url.Values{"user": {userID}, "expires": {expires}, "scope": {strings.Join(scopes, " ")}}
+	for _, key := range []string{"client_id", "redirect_uri", "state", "code_challenge", "resource", "response_type", "code_challenge_method"} {
+		values.Set(key, r.FormValue(key))
+	}
+	mac := hmac.New(sha256.New, s.consentKey[:])
+	_, _ = mac.Write([]byte(values.Encode()))
+	return mac.Sum(nil), nil
+}
+
+func (s *OAuthServer) SignConsent(r *http.Request, userID string) (string, error) {
+	expires := strconv.FormatInt(time.Now().Add(codeLifetime).Unix(), 10)
+	signature, err := s.consentSignature(r, userID, expires)
+	if err != nil {
+		return "", err
+	}
+	return expires + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+func (s *OAuthServer) ValidateConsent(r *http.Request, userID string) bool {
+	parts := strings.Split(r.PostFormValue("consent_token"), ".")
+	if len(parts) != 2 {
+		return false
+	}
+	expires, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || expires <= time.Now().Unix() || expires > time.Now().Add(codeLifetime).Unix() {
+		return false
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	expected, err := s.consentSignature(r, userID, parts[0])
+	return err == nil && hmac.Equal(signature, expected)
 }
 
 // CreateGrant persists the user's explicit consent before issuing an
 // authorization code. The returned scope set is server-generated.
 func (s *OAuthServer) CreateGrant(ctx context.Context, userID string, scopes, organizationIDs []string) (Grant, error) {
+	return s.CreateClientGrant(ctx, s.clientID, userID, scopes, organizationIDs)
+}
+
+func (s *OAuthServer) CreateClientGrant(ctx context.Context, clientID, userID string, scopes, organizationIDs []string) (Grant, error) {
 	if userID == "" {
 		return Grant{}, errors.New("authenticated user is required")
 	}
 	scopes = canonicalSet(scopes)
+	client, err := LoadClient(ctx, s.db, clientID)
+	if err != nil || client.DisabledAt.Valid || !client.AllowsScopes(scopes) {
+		return Grant{}, errors.New("OAuth client is unavailable or does not permit the selected scopes")
+	}
 	if len(scopes) == 0 {
 		return Grant{}, errors.New("at least one capability must be selected")
 	}
@@ -267,19 +412,34 @@ func (s *OAuthServer) CreateGrant(ctx context.Context, userID string, scopes, or
 	if err != nil {
 		return Grant{}, fmt.Errorf("encode grant collections: %w", err)
 	}
-	_, err = s.db.ExecContext(ctx, `
+	tx, commit, rollback, err := platformdb.BeginTransaction(ctx, s.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Grant{}, fmt.Errorf("begin OAuth consent grant: %w", err)
+	}
+	defer rollback()
+	var lockedClient string
+	if err := tx.QueryRowContext(ctx, `SELECT client_id FROM mcp_oauth_clients WHERE client_id = ? AND disabled_at IS NULL FOR UPDATE`, client.ID).Scan(&lockedClient); err != nil {
+		return Grant{}, fmt.Errorf("lock OAuth grant client: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO mcp_oauth_grants
 		    (id, user_id, client_id, client_name, scopes, organization_ids, created_at, expires_at)
 		SELECT ?, u.id, ?, ?, ?, ?, ?, ?
 		FROM users u
 		WHERE u.id = ? AND u.status = 'active' AND u.email_verified_at IS NOT NULL
-	`, id.String(), s.clientID, s.clientName, strings.Join(scopes, " "), encodedOrganizations,
+	`, id.String(), client.ID, client.Name, strings.Join(scopes, " "), encodedOrganizations,
 		now.Unix(), expires.Unix(), userID)
 	if err != nil {
 		return Grant{}, fmt.Errorf("create OAuth grant: %w", err)
 	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return Grant{}, errors.New("authenticated account is not eligible for an OAuth grant")
+	}
+	if err := commit(); err != nil {
+		return Grant{}, fmt.Errorf("commit OAuth consent grant: %w", err)
+	}
 	return Grant{
-		ID: id.String(), UserID: userID, ClientID: s.clientID, ClientName: s.clientName,
+		ID: id.String(), UserID: userID, ClientID: client.ID, ClientName: client.Name,
 		Scopes: scopes, OrganizationIDs: organizationIDs, CreatedAt: now, ExpiresAt: expires,
 	}, nil
 }
@@ -287,21 +447,51 @@ func (s *OAuthServer) CreateGrant(ctx context.Context, userID string, scopes, or
 // Authorize issues the authorization code only after the web layer has
 // authenticated and verified the user, checked CSRF, and persisted consent.
 func (s *OAuthServer) Authorize(w http.ResponseWriter, r *http.Request, userID, grantID string) error {
-	if _, err := s.ValidateAuthorizationRequest(r); err != nil {
+	requested, err := s.ValidateAuthorizationRequest(r)
+	if err != nil {
 		return err
 	}
 	grant, err := loadActiveGrant(r.Context(), s.db, grantID)
-	if err != nil || grant.UserID != userID || grant.ClientID != s.clientID {
+	if err != nil || grant.UserID != userID || grant.ClientID != r.FormValue("client_id") {
 		return oautherrors.ErrAccessDenied
 	}
+	for _, scope := range grant.Scopes {
+		found := false
+		for _, permitted := range requested {
+			if scope == permitted {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return oautherrors.ErrInvalidScope
+		}
+	}
 	ctx := WithAuthorizedUser(r.Context(), userID, grantID)
-	writer := authorizationResponseWriter{ResponseWriter: w, issuer: s.issuer, redirectURI: s.redirect, seeOther: r.Method == http.MethodPost}
+	writer := authorizationResponseWriter{ResponseWriter: w, issuer: s.issuer, redirectURI: r.FormValue("redirect_uri"), seeOther: r.Method == http.MethodPost}
 	if err := s.provider.HandleAuthorizeRequest(&writer, r.WithContext(ctx)); err != nil {
 		return err
 	}
 	if writer.invalidRedirect {
 		return errors.New("OAuth library returned an unexpected authorization redirect")
 	}
+	return nil
+}
+
+func (s *OAuthServer) Deny(w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.ValidateAuthorizationRequest(r); err != nil {
+		return err
+	}
+	redirect, err := url.Parse(r.FormValue("redirect_uri"))
+	if err != nil {
+		return err
+	}
+	query := redirect.Query()
+	query.Set("error", "access_denied")
+	query.Set("state", r.FormValue("state"))
+	query.Set("iss", s.issuer)
+	redirect.RawQuery = query.Encode()
+	http.Redirect(w, r, redirect.String(), http.StatusSeeOther)
 	return nil
 }
 
@@ -318,11 +508,19 @@ func (writer *authorizationResponseWriter) WriteHeader(statusCode int) {
 		location, err := url.Parse(writer.Header().Get("Location"))
 		redirect, redirectErr := url.Parse(writer.redirectURI)
 		if err != nil || redirectErr != nil || location.Scheme != redirect.Scheme ||
-			!strings.EqualFold(location.Host, redirect.Host) || location.Path != redirect.Path {
+			!strings.EqualFold(location.Host, redirect.Host) || location.EscapedPath() != redirect.EscapedPath() || location.Fragment != "" {
 			writer.invalidRedirect = true
+			writer.Header().Del("Location")
 			return
 		}
 		query := location.Query()
+		for key, values := range redirect.Query() {
+			if strings.Join(query[key], "\x00") != strings.Join(values, "\x00") {
+				writer.invalidRedirect = true
+				writer.Header().Del("Location")
+				return
+			}
+		}
 		query.Set("iss", writer.issuer)
 		location.RawQuery = query.Encode()
 		writer.Header().Set("Location", location.String())
@@ -335,32 +533,59 @@ func (writer *authorizationResponseWriter) WriteHeader(statusCode int) {
 
 func (s *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) error {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		w.Header().Set("Allow", http.MethodPost)
+		writeOAuthError(w, "invalid_request", "POST is required.", http.StatusMethodNotAllowed)
 		return nil
 	}
 	mediaType, _, mediaTypeErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if r.URL.RawQuery != "" || mediaTypeErr != nil || !strings.EqualFold(mediaType, "application/x-www-form-urlencoded") {
-		http.Error(w, "invalid token request", http.StatusBadRequest)
+		writeOAuthError(w, "invalid_request", "A token form body without query parameters is required.", http.StatusBadRequest)
 		return nil
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid token request", http.StatusBadRequest)
+		writeOAuthError(w, "invalid_request", "A bounded token form body is required.", http.StatusBadRequest)
 		return nil
 	}
+	for _, values := range r.PostForm {
+		if len(values) != 1 {
+			writeOAuthError(w, "invalid_request", "Duplicate parameters are not supported.", http.StatusBadRequest)
+			return nil
+		}
+	}
 	if r.FormValue("resource") != s.resource {
-		http.Error(w, "invalid resource", http.StatusBadRequest)
+		writeOAuthError(w, "invalid_target", "The canonical MCP resource is required.", http.StatusBadRequest)
+		return nil
+	}
+	if r.FormValue("grant_type") == string(oauth2.AuthorizationCode) {
+		verifier := r.FormValue("code_verifier")
+		if len(verifier) < 43 || len(verifier) > 128 || strings.ContainsFunc(verifier, func(c rune) bool {
+			return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c))
+		}) {
+			writeOAuthError(w, "invalid_grant", "A valid PKCE verifier is required.", http.StatusBadRequest)
+			return nil
+		}
+	}
+	clientID, _, err := s.provider.ClientInfoHandler(r)
+	if err != nil {
+		writeOAuthError(w, "invalid_client", "An enabled public client using token_endpoint_auth_method none is required.", http.StatusUnauthorized)
 		return nil
 	}
 	if r.FormValue("grant_type") == string(oauth2.Refreshing) {
 		refresh := r.FormValue("refresh_token")
-		if grantID := s.revokedRefreshGrantID(r.Context(), refresh); grantID != "" {
-			// A previously rotated refresh token was replayed. Revoke the whole
-			// delegated grant rather than allowing a stolen token family to live.
-			_, _ = s.db.ExecContext(r.Context(), `
-				UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, ?)
-				WHERE id = ?
-			`, time.Now().UTC().Unix(), grantID)
+		// The upstream refresh implementation resolves the token's client rather
+		// than binding it to the request. Check ownership before replay detection.
+		var owned bool
+		if err := s.db.QueryRowContext(r.Context(), `
+			SELECT EXISTS (SELECT 1 FROM mcp_oauth_tokens t
+			JOIN mcp_oauth_grants g ON g.id = t.grant_id
+			WHERE t.refresh_digest = ? AND g.client_id = ?)
+		`, credentialDigest(refresh), clientID).Scan(&owned); err != nil {
+			return fmt.Errorf("check refresh client binding: %w", err)
+		}
+		if !owned {
+			writeOAuthError(w, "invalid_grant", "The refresh credential is invalid.", http.StatusBadRequest)
+			return nil
 		}
 	}
 	return s.provider.HandleTokenRequest(w, r)
@@ -396,7 +621,9 @@ func (s *OAuthServer) VerifyToken(ctx context.Context, raw string, request *http
 		!strings.EqualFold(request.Host, issuer.Host) || s.resource != s.issuer+"/mcp" {
 		return nil, auth.ErrInvalidToken
 	}
-	_ = s.touchGrant(ctx, grant.ID)
+	if err := s.touchGrant(ctx, grant.ID); err != nil {
+		return nil, fmt.Errorf("record OAuth connection usage: %w", err)
+	}
 	expiration := token.GetAccessCreateAt().Add(token.GetAccessExpiresIn())
 	return &auth.TokenInfo{
 		UserID:     token.GetUserID(),
@@ -466,10 +693,11 @@ func (s *OAuthServer) ListGrantsPage(ctx context.Context, userID string, page, p
 		return GrantPage{}, fmt.Errorf("count OAuth grants: %w", err)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, client_id, client_name, scopes, organization_ids,
-		       created_at, expires_at, revoked_at
-		FROM mcp_oauth_grants WHERE user_id = ?
-		ORDER BY created_at DESC, id DESC
+		SELECT g.id, g.user_id, g.client_id, g.client_name, g.scopes, g.organization_ids,
+		       g.created_at, g.expires_at, g.revoked_at, c.client_id IS NULL OR c.disabled_at IS NOT NULL
+		FROM mcp_oauth_grants g LEFT JOIN mcp_oauth_clients c ON c.client_id = g.client_id
+		WHERE g.user_id = ?
+		ORDER BY g.created_at DESC, g.id DESC
 		LIMIT ? OFFSET ?
 	`, userID, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -488,7 +716,7 @@ func (s *OAuthServer) ListGrantsPage(ctx context.Context, userID string, page, p
 		var createdAt, expiresAt int64
 		if err := rows.Scan(
 			&grant.ID, &grant.UserID, &grant.ClientID, &grant.ClientName, &scopes,
-			&organizationJSON, &createdAt, &expiresAt, &grant.RevokedAt,
+			&organizationJSON, &createdAt, &expiresAt, &grant.RevokedAt, &grant.ClientDisabled,
 		); err != nil {
 			return GrantPage{}, fmt.Errorf("scan OAuth grant: %w", err)
 		}
@@ -508,27 +736,11 @@ func (s *OAuthServer) ListGrantsPage(ctx context.Context, userID string, page, p
 
 func (s *OAuthServer) touchGrant(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE mcp_oauth_grants SET last_used_at = ?
-		WHERE id = ? AND revoked_at IS NULL AND expires_at > ?
-	`, time.Now().UTC().Unix(), id, time.Now().UTC().Unix())
+		UPDATE mcp_oauth_grants g JOIN mcp_oauth_clients c ON c.client_id = g.client_id
+		SET g.last_used_at = ?, c.last_used_at = ?
+		WHERE g.id = ? AND g.revoked_at IS NULL AND g.expires_at > ? AND c.disabled_at IS NULL
+	`, time.Now().UTC().Unix(), time.Now().UTC().Unix(), id, time.Now().UTC().Unix())
 	return err
-}
-
-func (s *OAuthServer) revokedRefreshGrantID(ctx context.Context, refresh string) string {
-	digest := credentialDigest(refresh)
-	if len(digest) == 0 {
-		return ""
-	}
-	var grantID sql.NullString
-	err := s.db.QueryRowContext(ctx, `
-		SELECT grant_id FROM mcp_oauth_tokens
-		WHERE refresh_digest = ? AND revoked_at IS NOT NULL
-		LIMIT 1
-	`, digest).Scan(&grantID)
-	if err != nil || !grantID.Valid {
-		return ""
-	}
-	return grantID.String
 }
 
 func loadActiveGrant(ctx context.Context, db *sql.DB, id string) (Grant, error) {
@@ -541,6 +753,7 @@ func loadActiveGrant(ctx context.Context, db *sql.DB, id string) (Grant, error) 
 		       g.created_at, g.expires_at, g.revoked_at
 		FROM mcp_oauth_grants g
 		JOIN users u ON u.id = g.user_id
+		JOIN mcp_oauth_clients c ON c.client_id = g.client_id AND c.disabled_at IS NULL
 		WHERE g.id = ? AND g.revoked_at IS NULL AND g.expires_at > ?
 		  AND u.status = 'active' AND u.email_verified_at IS NOT NULL
 	`, id, time.Now().UTC().Unix()).Scan(
@@ -565,6 +778,7 @@ func grantIsActive(ctx context.Context, db *sql.DB, id, userID, clientID string)
 		SELECT EXISTS (
 			SELECT 1 FROM mcp_oauth_grants g
 			JOIN users u ON u.id = g.user_id
+			JOIN mcp_oauth_clients c ON c.client_id = g.client_id AND c.disabled_at IS NULL
 			WHERE g.id = ? AND g.user_id = ? AND g.client_id = ?
 			  AND g.revoked_at IS NULL AND g.expires_at > ?
 			  AND u.status = 'active' AND u.email_verified_at IS NOT NULL
@@ -635,16 +849,8 @@ func credentialDigest(value string) []byte {
 	return digest[:]
 }
 
-type clientStore struct{ client *models.Client }
-
-func (store clientStore) GetByID(_ context.Context, id string) (oauth2.ClientInfo, error) {
-	if store.client == nil || id != store.client.ID {
-		return nil, oautherrors.ErrInvalidClient
-	}
-	return store.client, nil
-}
-
 type tokenRecord struct {
+	Resource            string        `json:"resource,omitempty"`
 	ClientID            string        `json:"client_id"`
 	UserID              string        `json:"user_id"`
 	RedirectURI         string        `json:"redirect_uri"`
@@ -660,13 +866,17 @@ type tokenRecord struct {
 	Extension           url.Values    `json:"extension,omitempty"`
 }
 
-type sqlTokenStore struct{ db *sql.DB }
+type sqlTokenStore struct {
+	db       *sql.DB
+	resource string
+}
 
 func (store *sqlTokenStore) Create(ctx context.Context, info oauth2.TokenInfo) error {
 	if info == nil || store.db == nil {
 		return errors.New("invalid OAuth token information")
 	}
 	record := tokenRecord{
+		Resource: store.resource,
 		ClientID: info.GetClientID(), UserID: info.GetUserID(), RedirectURI: info.GetRedirectURI(),
 		Scope: info.GetScope(), CodeChallenge: info.GetCodeChallenge(),
 		CodeChallengeMethod: string(info.GetCodeChallengeMethod()),
@@ -833,6 +1043,15 @@ func (store *sqlTokenStore) get(ctx context.Context, column, value string, inval
 		}
 		return nil, err
 	}
+	var record tokenRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return nil, fmt.Errorf("decode OAuth token metadata: %w", err)
+	}
+	// Legacy credentials predate explicit resource metadata and retain their
+	// original deployment's compatibility until their absolute grant expiry.
+	if record.Resource != "" && record.Resource != store.resource {
+		return nil, invalid
+	}
 	if revokedAt.Valid {
 		if kind == "refresh" && grantID.Valid {
 			if _, err := store.db.ExecContext(ctx, `
@@ -844,9 +1063,12 @@ func (store *sqlTokenStore) get(ctx context.Context, column, value string, inval
 		}
 		return nil, invalid
 	}
-	var record tokenRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		return nil, fmt.Errorf("decode OAuth token metadata: %w", err)
+	active, err := grantIsActive(ctx, store.db, grantID.String, record.UserID, record.ClientID)
+	if err != nil {
+		return nil, fmt.Errorf("check OAuth token grant: %w", err)
+	}
+	if !active {
+		return nil, invalid
 	}
 	token := models.NewToken()
 	token.SetClientID(record.ClientID)

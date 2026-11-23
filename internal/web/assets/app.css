@@ -86,6 +86,74 @@ aside nav::-webkit-scrollbar {
   display: none;
 }
 
+.mcp-help-content {
+  overflow-wrap: anywhere;
+}
+
+.mcp-help-content > * + * {
+  margin-top: 1rem;
+}
+
+.mcp-help-content h2 {
+  margin-top: 2rem;
+  border-top: 1px solid var(--color-claude-border);
+  padding-top: 1.5rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.mcp-help-content h3 {
+  margin-top: 1.5rem;
+  font-weight: 600;
+}
+
+.mcp-help-content a {
+  text-decoration: underline;
+}
+
+.mcp-help-content ol,
+.mcp-help-content ul {
+  padding-left: 1.5rem;
+  list-style: decimal;
+}
+
+.mcp-help-content ul {
+  list-style: disc;
+}
+
+.mcp-help-content li + li {
+  margin-top: 0.5rem;
+}
+
+.mcp-help-content pre,
+.mcp-help-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.mcp-help-content pre,
+.mcp-help-content blockquote {
+  border-left: 2px solid var(--color-claude-border);
+  padding: 1rem;
+  background: var(--color-claude-bg);
+}
+
+.mcp-help-content table {
+  width: 100%;
+  font-size: 0.875rem;
+}
+
+.mcp-help-content th,
+.mcp-help-content td {
+  border: 1px solid var(--color-claude-border);
+  padding: 0.5rem;
+  text-align: left;
+}
+
+.mcp-help-content code {
+  font-size: 0.875rem;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   main > section {
     animation: reveal 300ms ease-out both;

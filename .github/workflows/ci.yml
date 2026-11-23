@@ -40,6 +40,9 @@ jobs:
       - name: Check generated asset drift
         run: git diff --exit-code -- internal/web/static
 
+      - name: Check generated MCP help
+        run: go run ./cmd/mcp-help-gen -check
+
       - name: Vet Go packages
         run: go vet ./...
 
@@ -63,3 +66,6 @@ jobs:
 
       - name: Check accessibility baseline
         run: npm run test:a11y
+
+      - name: Test MCP onboarding with MariaDB and Chromium
+        run: MCP_BROWSER_TEST=1 sh scripts/mariadb-spike.sh ./internal/delegation ./internal/mcpserver ./internal/administration ./internal/platform/database ./internal/web ./cmd/admin

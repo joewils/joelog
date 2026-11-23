@@ -16,21 +16,55 @@ accessibility, and client-pilot gates still apply. All MCP flags default off.
 
 ## Setup
 
-Apply migrations `00006` through `00009` using the existing controlled MariaDB
+For client-specific onboarding, see the [end-user connection guides](mcp-clients/README.md).
+The [multi-client connections plan](mcp-client-connections-plan.md) tracks
+implemented server support and outstanding real-client gates for VS Code,
+ChatGPT, consumer Gemini Apps, and Claude. The binary also publishes these
+guides at `/help/mcp` and `/help/mcp/{vscode,chatgpt,gemini,claude}` even when MCP
+is disabled, with a deployment-availability notice.
+
+Apply migrations `00006` through `00010` using the existing controlled MariaDB
 migration process before enabling the endpoint. They add delegated grants and
 hashed credentials, mutation receipts, confirmations, transfer tickets, and an
-encrypted notification outbox. Development/test startup applies migrations;
-production startup does not.
+encrypted notification outbox, then the persistent OAuth registry and bounded
+login-return transactions. Development/test startup applies migrations;
+production startup does not. Schema version **10** is required even with MCP off.
 
 ```dotenv
 PUBLIC_BASE_URL=https://joelog.example
 MCP_ENABLED=true
 MCP_MUTATIONS_ENABLED=false
 MCP_SENSITIVE_FORMS_ENABLED=false
+MCP_OAUTH_DCR_ENABLED=false
+MCP_OAUTH_DCR_MAX_CLIENTS=10000
+MCP_OAUTH_DCR_GLOBAL_PER_MINUTE=120
 MCP_OAUTH_CLIENT_ID=your-registered-client
 MCP_OAUTH_CLIENT_NAME=Your MCP client
 MCP_OAUTH_REDIRECT_URI=https://client.example/oauth/callback
 ```
+
+For an existing static registration, preserve its **exact** ID, name and callback
+and run the new administration binary before restarting:
+
+```sh
+bin/joeffl-admin migrate
+bin/joeffl-admin import-mcp-client --confirm "Preserve the existing OAuth pilot"
+```
+
+Use the controlled migration/administration database identity, not daemon
+startup, to perform this import. It is idempotent and audited. Conflicting
+metadata fails rather than overwriting or re-enabling a registration. Existing
+grants, authorization codes and token digests are unchanged; users need not
+re-consent just because the registry is introduced. Runtime startup verifies
+configured legacy metadata against the registry and never imports silently.
+
+After confirming the existing connection still reads and refreshes, enable
+`MCP_OAUTH_DCR_ENABLED=true` for controlled automatic-registration pilots.
+For DCR-only deployments, leave the three `MCP_OAUTH_CLIENT_*` values blank.
+When DCR is disabled, at least one enabled persistent client must already exist;
+previously registered DCR clients still work, including on DCR-only deployments.
+The existing default client name is retained if an ID/redirect are configured
+without a name, but ID and redirect must be supplied together.
 
 Start with read-only access. Enable `MCP_MUTATIONS_ENABLED` explicitly for writes.
 Sensitive form reads additionally require `MCP_SENSITIVE_FORMS_ENABLED`; form
@@ -41,10 +75,14 @@ configured SMTP mailer and the lifecycle-managed outbox worker.
 
 Configure the client for remote HTTP at `https://joelog.example/mcp` and OAuth
 authorization code with **PKCE S256**, the registered client ID, and the exact
-registered redirect URI. There is one statically registered public client per
-deployment, no client secret and no dynamic registration. Clients that cannot
-configure that registration need an adapter or a separately reviewed onboarding
-change; an endpoint URL alone does not guarantee client compatibility.
+registered redirect URI for the legacy pilot. With DCR enabled, compatible
+clients register by endpoint URL without operator IDs or copied tokens.
+Only public clients explicitly requesting `token_endpoint_auth_method=none`
+are supported. Omission defaults to an unsupported secret method under RFC 7591
+and is rejected, as are `client_secret_basic`, `client_secret_post`, and
+nonempty client secrets/Authorization headers. CIMD is not implemented or
+advertised. Real vendor requests must be piloted; implementation alone is not
+client certification, especially for consumer Gemini refresh/resource behavior.
 
 Discovery endpoints:
 
@@ -52,15 +90,95 @@ Discovery endpoints:
 - `/.well-known/oauth-authorization-server`
 - `/oauth/authorize` (interactive login/consent)
 - `/oauth/token` (authorization-code exchange and refresh)
+- `/oauth/register` (public RFC 7591 POST; routed/advertised only with DCR enabled)
+- `/oauth/revoke` (RFC 7009 POST; own access/refresh token family only)
 
 Production requires a canonical HTTPS origin without credentials, path, query,
-or fragment. HTTP redirects/issuers are only for development/test. Preserve the
+or fragment. Static HTTP redirects/issuers are only for development/test;
+DCR permits narrow IP-literal desktop loopback HTTP callbacks in production.
+Preserve the
 canonical `Host` when proxying to a loopback listener. Exact application host
 checks replace the SDK's localhost-only check, so a canonical-host reverse proxy
 works without admitting arbitrary hosts. Do not log authorization headers,
 OAuth codes, query strings containing capabilities, or tool arguments/results.
-Browser-origin calls to the protocol/token endpoints are rejected; browser MCP
+Browser-origin calls to protocol/token/registration/revocation endpoints are rejected; browser MCP
 clients are not supported. Website session cookies never authenticate MCP.
+
+Both discovery documents advertise the complete delegated scope vocabulary.
+Advertising a scope does not grant it or enable its tools: runtime flags,
+explicit consent, live roles, and plan requirements still apply.
+
+The OAuth consent route (`GET` and `POST /oauth/authorize`) adds only that
+request's fully validated registered callback to CSP `form-action`. Other pages
+and invalid requests retain `form-action 'self'`; query parameters cannot expand
+the registry. User/request-bound consent signatures reject changed client,
+callback, resource, PKCE, state and requested scopes. Open consent forms expire
+after five minutes or a process restart; restart those attempts, not established
+connections. Login return uses a single-use five-minute server-side record,
+not the authorization URL in a cookie (8192-byte URL, 4096 pending-record caps).
+If consent appears to reload and the browser
+reports a `form-action` violation for the client callback, deploy the corrected
+binary and restart the connection from the client to load a fresh consent page.
+Keep authorization codes, callback query strings, and tokens out of diagnostics.
+
+### Registration policy and operations
+
+DCR accepts at most 16 KiB JSON, eight callbacks, a 160-character display name,
+and 2048 bytes per callback. Optional descriptive URLs are not fetched or
+returned; client names are unverified text. Registration itself grants no data
+access. Requested scopes are only a ceiling; user consent can grant less but
+cannot expand them. If authorization omits scopes, the default is the allowed
+intersection of identity, collection, and inventory reads, shown unchecked.
+
+Approved callback profiles are Claude's hosted callback; VS Code's HTTPS
+`vscode.dev/redirect` and HTTP `127.0.0.1`/`[::1]` loopback; ChatGPT's stable or
+single-segment connector callback; and Google's production
+`oauth-redirect.googleusercontent.com/r/{id}` or `/a/{id}`. Sandbox hosts,
+localhost, arbitrary HTTP/LAN callbacks, encoded/ambiguous paths, userinfo,
+fragments, and unrelated vendor paths are rejected. DCR loopback registrations
+allow RFC 8252 port fallback while preserving IP, path and query; the actual
+authorization callback must match **exactly** at code exchange.
+
+There are 30 registration attempts/minute/TCP peer and eight concurrent
+registrations/process, plus a DB-serialized global successful-registration rate
+(default 120/minute) and DCR storage capacity (default 10000). The global/storage
+controls persist across restart and apply across processes. Peer limits never
+trust forwarded headers; NFSN's shared proxy may share a budget. A full budget
+returns explicit `429`/`Retry-After`, not fake success. Tune the two documented
+budget settings with pilot evidence, not spoofable proxy exemptions.
+
+```sh
+bin/joeffl-admin disable-mcp-client '<client-id>' --confirm "Compromised integration"
+bin/joeffl-admin cleanup-mcp-clients --confirm "Unused registration retention"
+```
+
+Client IDs appear on Connected clients. Disablement blocks authorization,
+exchange, refresh, protected use, and existing grants immediately on subsequent
+requests; other clients are unaffected. Cleanup removes at most 100 unused DCR
+registrations older than 30 days per invocation. Any grant history, including
+expired/revoked grants, retains its client. Both operations require a reason and
+append platform audit evidence; cleanup never deletes grant/audit history.
+Use a new registration rather than editing active callbacks.
+
+Disabling DCR stops new registrations only. It preserves all existing
+registrations and connections. Disable the endpoint independently or revoke
+grants if stopping access is intended. Never use down migrations or an older
+schema-incompatible binary as a feature toggle.
+
+### Updating the end-user help
+
+Edit the Markdown guides in `docs/mcp-clients`, then run:
+
+```sh
+go generate ./internal/web
+go run ./cmd/mcp-help-gen -check
+npm run build:css
+```
+
+The generated embedded template is the website's copy of those same guides.
+Goldmark is used only by the build-time generator; no Markdown renderer or
+source-file access is needed in the production binary. Check generated help,
+320/390/1440px layout, accessibility, consent and revocation when publishing.
 
 ## Delegation and boundaries
 
@@ -82,6 +200,23 @@ tools. Password reset and administrator account suspension/session revocation
 invalidate delegated grants. Membership and inspector changes affect subsequent
 operations and artifact downloads immediately. Inspector tools use the dedicated
 book-grant-filtered service, never an elevated ordinary inventory service.
+
+### Enabling writes on an existing connection
+
+`inventory:write` is an OAuth scope, not an `inventory_write` tool. Its consent
+label is **Inventory changes**; the tools include `inventory_acquire`,
+`inventory_dispose`, and `inventory_correct`.
+
+After setting `MCP_MUTATIONS_ENABLED=true`, restart the daemon. Revoke the old
+read-only connection in JoeLog, reconnect the client, and explicitly approve
+**Inventory changes** for a test collection. Existing grants and token refreshes
+do not automatically acquire additional scopes. If the client retains stale
+discovery or consent settings, remove and re-add the connector.
+
+Call `current_access` and check `mutations_enabled` is true and `scopes` contains
+`inventory:write` (not merely `supported_scopes`). Refresh tool discovery and
+follow all `tools/list` continuation cursors. No inventory mutation is needed to
+perform these checks.
 
 ## Tool and scope reference
 
@@ -235,7 +370,8 @@ bin/joeffl-admin revoke-mcp-grants --confirm "Restored database validation"
 Run this with the restored environment's normal database configuration, while
 traffic is stopped. It revokes grants/credentials and removes confirmations and
 transfer tickets, including staged bytes. This is not a backup or restore tool.
-Rollback disables all three MCP flags and revokes grants; preserve migrations,
+Rollback can disable new registration alone; shutting down MCP disables all four
+MCP flags and revokes grants if later re-enable must not restore access. Preserve migrations,
 regulated records, audit events and completed report artifacts.
 
 ## Verification and release gates

@@ -87,6 +87,43 @@ func TestLoadMCPWriteFlagsRequireEndpointAndRemainIndependent(t *testing.T) {
 	}
 }
 
+func TestLoadMCPDynamicRegistrationConfiguration(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("MCP_ENABLED", "true")
+	t.Setenv("MCP_OAUTH_DCR_ENABLED", "true")
+	t.Setenv("MCP_OAUTH_CLIENT_ID", "")
+	t.Setenv("MCP_OAUTH_CLIENT_NAME", "")
+	t.Setenv("MCP_OAUTH_REDIRECT_URI", "")
+	t.Setenv("MCP_MUTATIONS_ENABLED", "false")
+	t.Setenv("MCP_SENSITIVE_FORMS_ENABLED", "false")
+	cfg, err := Load()
+	if err != nil || !cfg.MCPDCREnabled || cfg.MCPClientID != "" || cfg.MCPClientName != "" || cfg.MCPMutationsEnabled || cfg.MCPFormsEnabled {
+		t.Fatal("DCR-only deployment unexpectedly requires a legacy client or enables writes")
+	}
+	if cfg.MCPDCRMaxClients != 10000 || cfg.MCPDCRGlobalPerMinute != 120 {
+		t.Fatal("registration budget defaults changed")
+	}
+	t.Setenv("MCP_OAUTH_CLIENT_ID", "partial-client")
+	if _, err := Load(); err == nil {
+		t.Fatal("partial legacy registration accepted")
+	}
+	t.Setenv("MCP_OAUTH_CLIENT_ID", "")
+	t.Setenv("MCP_OAUTH_DCR_MAX_CLIENTS", "0")
+	if _, err := Load(); err == nil {
+		t.Fatal("unbounded registration capacity accepted")
+	}
+	t.Setenv("MCP_OAUTH_DCR_MAX_CLIENTS", "42")
+	t.Setenv("MCP_OAUTH_DCR_GLOBAL_PER_MINUTE", "0")
+	if _, err := Load(); err == nil {
+		t.Fatal("invalid global rate accepted")
+	}
+	t.Setenv("MCP_OAUTH_DCR_GLOBAL_PER_MINUTE", "12")
+	t.Setenv("MCP_ENABLED", "false")
+	if _, err := Load(); err == nil {
+		t.Fatal("DCR enabled without MCP endpoint")
+	}
+}
+
 func TestLoadDemoSiteSettings(t *testing.T) {
 	t.Setenv("APP_ENV", "development")
 	cfg, err := Load()

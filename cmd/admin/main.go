@@ -184,6 +184,42 @@ func run(ctx context.Context, arguments []string) error {
 			return err
 		}
 		return writeJSON(map[string]any{"status": "revoked", "revoked_grants": count})
+	case "import-mcp-client", "disable-mcp-client", "cleanup-mcp-clients":
+		confirmIndex := 1
+		if arguments[0] == "disable-mcp-client" {
+			confirmIndex = 2
+		}
+		if len(arguments) < confirmIndex+2 || arguments[confirmIndex] != "--confirm" {
+			return usageError()
+		}
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		manager, service, err := openAdministration(ctx)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		reason := strings.Join(arguments[confirmIndex+1:], " ")
+		switch arguments[0] {
+		case "import-mcp-client":
+			if err := service.ImportMCPClient(ctx, cfg.MCPClientID, cfg.MCPClientName, cfg.MCPRedirectURI, reason, "cli"); err != nil {
+				return err
+			}
+			return writeJSON(map[string]string{"status": "imported", "client_id": cfg.MCPClientID})
+		case "disable-mcp-client":
+			if err := service.DisableMCPClient(ctx, arguments[1], reason, "cli"); err != nil {
+				return err
+			}
+			return writeJSON(map[string]string{"status": "disabled", "client_id": arguments[1]})
+		default:
+			count, err := service.CleanupMCPClients(ctx, reason, "cli")
+			if err != nil {
+				return err
+			}
+			return writeJSON(map[string]any{"status": "cleaned", "removed_clients": count})
+		}
 	case "verify-platform-audit":
 		if len(arguments) != 1 {
 			return usageError()
@@ -284,5 +320,5 @@ func writeJSON(value any) error {
 }
 
 func usageError() error {
-	return errors.New("usage: joeffl-admin migrate | seed-development | seed-demo | reset-demo | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason> | revoke-mcp-grants --confirm <reason>")
+	return errors.New("usage: joeffl-admin migrate | seed-development | seed-demo | reset-demo | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason> | revoke-mcp-grants --confirm <reason> | import-mcp-client --confirm <reason> | disable-mcp-client <client-id> --confirm <reason> | cleanup-mcp-clients --confirm <reason>")
 }

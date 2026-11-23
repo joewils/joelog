@@ -1,0 +1,37 @@
+{{define "mcp_help"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} | JoeLog</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&amp;family=Inter:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="flex min-h-screen flex-col bg-stone-100 font-sans text-zinc-950 antialiased">
+  <main class="mx-auto w-full max-w-3xl flex-1 px-5 py-12" aria-labelledby="help-title">
+    <a class="font-serif text-2xl font-semibold" href="/">JoeLog</a>
+    <h1 class="mt-8 break-words text-3xl font-semibold sm:text-4xl" id="help-title">{{.Title}}</h1>
+    <nav class="mt-6 flex flex-wrap gap-4 text-sm font-semibold underline" aria-label="MCP connection guides">
+      <a href="/help/mcp">Overview</a><a href="/help/mcp/vscode">VS Code</a><a href="/help/mcp/chatgpt">ChatGPT</a><a href="/help/mcp/gemini">Gemini</a><a href="/help/mcp/claude">Claude</a>
+    </nav>
+    <section class="mt-8 border-l-2 border-amber-500 bg-amber-50 p-4 text-sm text-zinc-700" aria-label="Deployment availability">
+      {{if not .MCPEnabled}}<p>The MCP endpoint is disabled on this deployment. These instructions do not enable it.</p>
+      {{else if not .DCREnabled}}<p>Automatic client registration is disabled. Only an operator-approved, already registered client can sign in. Do not reuse another app's client ID.</p>
+      {{else}}<p>Automatic registration is enabled. New connections still require JoeLog sign-in and explicit consent. This setting does not certify any vendor client.</p>{{end}}
+      <p class="mt-2">New automatic connections require real-client acceptance testing. Consumer Gemini remains compatibility-gated, especially for refresh tokens.</p>
+    </section>
+    <div class="mcp-help-content mt-8 min-w-0 border border-zinc-300 bg-white p-6 shadow-[6px_6px_0_#18181b] sm:p-8">
+      {{if eq .Client "vscode"}}{{template "mcp_help_content_vscode" .}}
+      {{else if eq .Client "chatgpt"}}{{template "mcp_help_content_chatgpt" .}}
+      {{else if eq .Client "gemini"}}{{template "mcp_help_content_gemini" .}}
+      {{else if eq .Client "claude"}}{{template "mcp_help_content_claude" .}}
+      {{else}}{{template "mcp_help_content_hub" .}}{{end}}
+    </div>
+  </main>
+  {{template "legal-footer" .}}
+</body>
+</html>
+{{end}}

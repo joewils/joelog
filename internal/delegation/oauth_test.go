@@ -34,6 +34,9 @@ func TestOAuthAuthorizationCodePKCERefreshRotationAndRevocation(t *testing.T) {
 
 	const issuer = "https://joelog.example"
 	const redirectURI = "http://127.0.0.1:8765/callback"
+	if err := ImportLegacyClient(ctx, db, "test-client", "Test Client", redirectURI); err != nil {
+		t.Fatal(err)
+	}
 	oauth, err := NewOAuthServer(db, issuer, issuer+"/mcp", "test-client", "Test Client", redirectURI)
 	if err != nil {
 		t.Fatalf("create OAuth server: %v", err)
@@ -172,6 +175,9 @@ func TestOAuthAuthorizationCodePKCERefreshRotationAndRevocation(t *testing.T) {
 func TestOAuthRejectsTokenCredentialsInURL(t *testing.T) {
 	manager := dbtest.OpenMariaDB(t)
 	const issuer = "https://joelog.example"
+	if err := ImportLegacyClient(context.Background(), manager.Control(), "test-client", "Test Client", "http://127.0.0.1:8765/callback"); err != nil {
+		t.Fatal(err)
+	}
 	oauth, err := NewOAuthServer(
 		manager.Control(), issuer, issuer+"/mcp",
 		"test-client", "Test Client", "http://127.0.0.1:8765/callback",

@@ -61,6 +61,9 @@ type Config struct {
 	MCPClientID           string
 	MCPClientName         string
 	MCPRedirectURI        string
+	MCPDCREnabled         bool
+	MCPDCRMaxClients      int
+	MCPDCRGlobalPerMinute int
 }
 
 func Load() (Config, error) {
@@ -161,6 +164,18 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse MCP_SENSITIVE_FORMS_ENABLED: %w", err)
 	}
+	mcpDCREnabled, err := strconv.ParseBool(envOrDefault("MCP_OAUTH_DCR_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse MCP_OAUTH_DCR_ENABLED: %w", err)
+	}
+	mcpDCRMaxClients, err := strconv.Atoi(envOrDefault("MCP_OAUTH_DCR_MAX_CLIENTS", "10000"))
+	if err != nil || mcpDCRMaxClients < 1 || mcpDCRMaxClients > 1000000 {
+		return Config{}, fmt.Errorf("MCP_OAUTH_DCR_MAX_CLIENTS must be between 1 and 1000000")
+	}
+	mcpDCRGlobalPerMinute, err := strconv.Atoi(envOrDefault("MCP_OAUTH_DCR_GLOBAL_PER_MINUTE", "120"))
+	if err != nil || mcpDCRGlobalPerMinute < 1 || mcpDCRGlobalPerMinute > 10000 {
+		return Config{}, fmt.Errorf("MCP_OAUTH_DCR_GLOBAL_PER_MINUTE must be between 1 and 10000")
+	}
 
 	cfg := Config{
 		Environment:           environment,
@@ -207,8 +222,11 @@ func Load() (Config, error) {
 		MCPMutationsEnabled:   mcpMutationsEnabled,
 		MCPFormsEnabled:       mcpFormsEnabled,
 		MCPClientID:           strings.TrimSpace(os.Getenv("MCP_OAUTH_CLIENT_ID")),
-		MCPClientName:         strings.TrimSpace(envOrDefault("MCP_OAUTH_CLIENT_NAME", "JoeLog MCP")),
+		MCPClientName:         strings.TrimSpace(os.Getenv("MCP_OAUTH_CLIENT_NAME")),
 		MCPRedirectURI:        strings.TrimSpace(os.Getenv("MCP_OAUTH_REDIRECT_URI")),
+		MCPDCREnabled:         mcpDCREnabled,
+		MCPDCRMaxClients:      mcpDCRMaxClients,
+		MCPDCRGlobalPerMinute: mcpDCRGlobalPerMinute,
 	}
 
 	if cfg.HTTPAddress == "" {
@@ -275,29 +293,35 @@ func Load() (Config, error) {
 		}
 	}
 	if cfg.MCPEnabled {
-		if cfg.MCPClientID == "" || len(cfg.MCPClientID) > 128 {
-			return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_ID must be set to a registered client ID when MCP_ENABLED is true")
-		}
-		for _, character := range cfg.MCPClientID {
-			if character < 33 || character > 126 {
-				return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_ID must contain only printable non-space ASCII characters")
+		hasLegacyClient := cfg.MCPClientID != "" || cfg.MCPClientName != "" || cfg.MCPRedirectURI != ""
+		if hasLegacyClient {
+			if cfg.MCPClientName == "" {
+				cfg.MCPClientName = "JoeLog MCP"
 			}
-		}
-		if cfg.MCPClientName == "" || len(cfg.MCPClientName) > 160 {
-			return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_NAME must be between 1 and 160 characters")
-		}
-		redirectURI, err := url.Parse(cfg.MCPRedirectURI)
-		localEnvironment := environment == "development" || environment == "test"
-		validScheme := err == nil && (redirectURI.Scheme == "https" || (localEnvironment && redirectURI.Scheme == "http"))
-		if !validScheme || redirectURI.Host == "" || redirectURI.User != nil || redirectURI.Fragment != "" {
-			return Config{}, fmt.Errorf("MCP_OAUTH_REDIRECT_URI must be an absolute registered HTTPS URI (HTTP is permitted only in development and test)")
+			if cfg.MCPClientID == "" || len(cfg.MCPClientID) > 128 {
+				return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_ID must be set to a registered client ID when MCP_ENABLED is true")
+			}
+			for _, character := range cfg.MCPClientID {
+				if character < 33 || character > 126 {
+					return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_ID must contain only printable non-space ASCII characters")
+				}
+			}
+			if cfg.MCPClientName == "" || len(cfg.MCPClientName) > 160 {
+				return Config{}, fmt.Errorf("MCP_OAUTH_CLIENT_NAME must be between 1 and 160 characters")
+			}
+			redirectURI, err := url.Parse(cfg.MCPRedirectURI)
+			localEnvironment := environment == "development" || environment == "test"
+			validScheme := err == nil && (redirectURI.Scheme == "https" || (localEnvironment && redirectURI.Scheme == "http"))
+			if !validScheme || redirectURI.Host == "" || redirectURI.User != nil || redirectURI.Fragment != "" {
+				return Config{}, fmt.Errorf("MCP_OAUTH_REDIRECT_URI must be an absolute registered HTTPS URI (HTTP is permitted only in development and test)")
+			}
 		}
 		if baseURL.Path != "" && baseURL.Path != "/" {
 			return Config{}, fmt.Errorf("PUBLIC_BASE_URL must not include a path when MCP_ENABLED is true")
 		}
 	}
-	if (cfg.MCPMutationsEnabled || cfg.MCPFormsEnabled) && !cfg.MCPEnabled {
-		return Config{}, fmt.Errorf("MCP_ENABLED must be true when MCP mutation or sensitive-form flags are enabled")
+	if (cfg.MCPMutationsEnabled || cfg.MCPFormsEnabled || cfg.MCPDCREnabled) && !cfg.MCPEnabled {
+		return Config{}, fmt.Errorf("MCP_ENABLED must be true when MCP mutation, sensitive-form, or registration flags are enabled")
 	}
 	if environment != "development" && environment != "test" {
 		if cfg.MariaDBPassword == "" {

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/joewils/joeffl/internal/delegation"
 	"github.com/joewils/joeffl/internal/documents"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
@@ -96,7 +95,7 @@ func newArtifactFixture(t *testing.T) artifactFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oauth, err := delegation.NewOAuthServer(manager.Control(), "https://mcp.example.test", "https://mcp.example.test/mcp", "artifact-client", "Artifacts", "http://127.0.0.1:8765/callback")
+	oauth, err := newTestOAuthServer(manager.Control(), "https://mcp.example.test", "https://mcp.example.test/mcp", "artifact-client", "Artifacts", "http://127.0.0.1:8765/callback")
 	if err != nil {
 		t.Fatal(err)
 	}

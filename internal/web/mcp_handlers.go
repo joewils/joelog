@@ -3,6 +3,7 @@ package web
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,17 +21,20 @@ type mcpScopeOption struct {
 }
 
 type mcpConsentPageData struct {
-	ClientID        string
-	ClientName      string
-	RedirectURI     string
-	State           string
-	CodeChallenge   string
-	Resource        string
-	CSRFToken       string
-	Error           string
-	RequestedScopes []string
-	Scopes          []mcpScopeOption
-	Organizations   []mcpConsentOrganization
+	ClientID         string
+	ClientName       string
+	RedirectURI      string
+	CallbackHost     string
+	ClientUnverified bool
+	ConsentToken     string
+	State            string
+	CodeChallenge    string
+	Resource         string
+	CSRFToken        string
+	Error            string
+	RequestedScopes  []string
+	Scopes           []mcpScopeOption
+	Organizations    []mcpConsentOrganization
 }
 
 type mcpConsentOrganization struct {
@@ -41,7 +45,7 @@ type mcpConsentOrganization struct {
 
 func (handlers *authHandlers) registerMCP(mux *http.ServeMux) {
 	guard := delegation.NewRequestGuard(15, 8)
-	mux.Handle("GET /oauth/authorize", handlers.requireCanonicalMCPHost(handlers.requireUser(handlers.requireVerified(http.HandlerFunc(handlers.showMCPConsent)))))
+	mux.Handle("GET /oauth/authorize", handlers.requireCanonicalMCPHost(guard.Handler(handlers.requireUser(handlers.requireVerified(http.HandlerFunc(handlers.showMCPConsent))), delegation.PeerIdentity)))
 	mux.Handle("POST /oauth/authorize", handlers.requireCanonicalMCPHost(guard.Handler(handlers.requireUser(handlers.requireVerified(http.HandlerFunc(handlers.authorizeMCP))), delegation.PeerIdentity)))
 	mux.Handle("GET /account/connections", handlers.requireCanonicalMCPHost(handlers.requireUser(handlers.requireVerified(http.HandlerFunc(handlers.showMCPConnections)))))
 	mux.Handle("POST /account/connections/{grantID}/revoke", handlers.requireCanonicalMCPHost(handlers.requireUser(handlers.requireVerified(http.HandlerFunc(handlers.revokeMCPConnection)))))
@@ -53,7 +57,7 @@ func (handlers *authHandlers) showMCPConsent(response http.ResponseWriter, reque
 		http.NotFound(response, request)
 		return
 	}
-	if len(request.URL.RawQuery) > 8192 {
+	if len(request.URL.RequestURI()) > 8192 {
 		http.Error(response, "authorization request is too large", http.StatusBadRequest)
 		return
 	}
@@ -62,7 +66,18 @@ func (handlers *authHandlers) showMCPConsent(response http.ResponseWriter, reque
 		http.Error(response, "invalid authorization request", http.StatusBadRequest)
 		return
 	}
+	client, err := handlers.mcpOAuth.AuthorizationClient(request)
+	if err != nil {
+		http.Error(response, "requesting client is unavailable", http.StatusBadRequest)
+		return
+	}
+	setMCPConsentPolicy(response, request.FormValue("redirect_uri"))
 	user := currentUser(request.Context())
+	consentToken, err := handlers.mcpOAuth.SignConsent(request, user.ID)
+	if err != nil {
+		http.Error(response, "unable to bind authorization request", http.StatusServiceUnavailable)
+		return
+	}
 	organizations, err := handlers.listMCPConsentOrganizations(request, user.ID)
 	if err != nil {
 		handlers.logger.Error("list collections for OAuth consent", "request_id", RequestID(request.Context()), "error", err)
@@ -75,15 +90,18 @@ func (handlers *authHandlers) showMCPConsent(response http.ResponseWriter, reque
 		return
 	}
 	data := mcpConsentPageData{
-		ClientID:        handlers.mcpOAuth.ClientID(),
-		ClientName:      handlers.mcpOAuth.ClientName(),
-		RedirectURI:     handlers.mcpOAuth.RedirectURI(),
-		State:           request.FormValue("state"),
-		CodeChallenge:   request.FormValue("code_challenge"),
-		Resource:        handlers.mcpOAuth.Resource(),
-		CSRFToken:       csrf,
-		RequestedScopes: requestedScopes,
-		Scopes:          mcpScopeOptions(requestedScopes),
+		ClientID:         client.ID,
+		ClientName:       client.Name,
+		RedirectURI:      request.FormValue("redirect_uri"),
+		CallbackHost:     callbackHostname(request.FormValue("redirect_uri")),
+		ClientUnverified: client.Source == "dcr",
+		ConsentToken:     consentToken,
+		State:            request.FormValue("state"),
+		CodeChallenge:    request.FormValue("code_challenge"),
+		Resource:         handlers.mcpOAuth.Resource(),
+		CSRFToken:        csrf,
+		RequestedScopes:  requestedScopes,
+		Scopes:           mcpScopeOptions(requestedScopes),
 	}
 	for _, org := range organizations {
 		data.Organizations = append(data.Organizations, mcpConsentOrganization{
@@ -106,6 +124,10 @@ func (handlers *authHandlers) authorizeMCP(response http.ResponseWriter, request
 		http.Error(response, "invalid authorization form", http.StatusBadRequest)
 		return
 	}
+	if request.URL.RawQuery != "" {
+		http.Error(response, "authorization form must not include query parameters", http.StatusBadRequest)
+		return
+	}
 	if !handlers.csrf.valid(request) {
 		http.Error(response, "invalid form token", http.StatusForbidden)
 		return
@@ -115,6 +137,17 @@ func (handlers *authHandlers) authorizeMCP(response http.ResponseWriter, request
 		return
 	}
 	user := currentUser(request.Context())
+	if !handlers.mcpOAuth.ValidateConsent(request, user.ID) {
+		http.Error(response, "authorization details changed or expired; restart the client connection", http.StatusBadRequest)
+		return
+	}
+	setMCPConsentPolicy(response, request.FormValue("redirect_uri"))
+	if request.PostFormValue("decision") == "deny" {
+		if err := handlers.mcpOAuth.Deny(response, request); err != nil {
+			http.Error(response, "unable to decline authorization", http.StatusBadRequest)
+		}
+		return
+	}
 	reauthenticated, err := handlers.auth.AuthenticateWithMFA(
 		request.Context(), user.Email,
 		request.PostFormValue("reauth_password"),
@@ -144,16 +177,19 @@ func (handlers *authHandlers) authorizeMCP(response http.ResponseWriter, request
 			return
 		}
 	}
-	grant, err := handlers.mcpOAuth.CreateGrant(request.Context(), user.ID, scopes, organizationIDs)
+	grant, err := handlers.mcpOAuth.CreateClientGrant(request.Context(), request.FormValue("client_id"), user.ID, scopes, organizationIDs)
 	if err != nil {
-		handlers.renderMCPConsentError(response, request, "The selected capability and collection combination is not valid.")
+		handlers.logger.Warn("OAuth consent grant could not be created", "request_id", RequestID(request.Context()), "error_type", fmt.Sprintf("%T", err))
+		handlers.renderMCPConsentError(response, request, "Unable to authorize those capabilities and collections. Check your selection and retry.")
 		return
 	}
 	request.PostForm.Set("scope", strings.Join(scopes, " "))
 	request.Form = request.PostForm
 	if err := handlers.mcpOAuth.Authorize(response, request, user.ID, grant.ID); err != nil {
-		_ = handlers.mcpOAuth.RevokeGrant(request.Context(), user.ID, grant.ID)
-		handlers.logger.Warn("OAuth authorization request rejected", "request_id", RequestID(request.Context()), "client_id", handlers.mcpOAuth.ClientID())
+		if revokeErr := handlers.mcpOAuth.RevokeGrant(request.Context(), user.ID, grant.ID); revokeErr != nil {
+			handlers.logger.Error("revoke incomplete OAuth consent", "request_id", RequestID(request.Context()), "error_type", fmt.Sprintf("%T", revokeErr))
+		}
+		handlers.logger.Warn("OAuth authorization request rejected", "request_id", RequestID(request.Context()), "client_id", grant.ClientID)
 		http.Error(response, "authorization request could not be completed", http.StatusBadRequest)
 		return
 	}
@@ -168,17 +204,25 @@ func (handlers *authHandlers) renderMCPConsentError(response http.ResponseWriter
 	}
 	csrf := request.PostFormValue("csrf_token")
 	requestedScopes := canonicalFormValues(request.PostForm["requested_scope"])
+	client, err := handlers.mcpOAuth.AuthorizationClient(request)
+	if err != nil {
+		http.Error(response, "requesting client is unavailable; restart the connection", http.StatusBadRequest)
+		return
+	}
 	data := mcpConsentPageData{
-		ClientID:        handlers.mcpOAuth.ClientID(),
-		ClientName:      handlers.mcpOAuth.ClientName(),
-		RedirectURI:     handlers.mcpOAuth.RedirectURI(),
-		State:           request.FormValue("state"),
-		CodeChallenge:   request.FormValue("code_challenge"),
-		Resource:        handlers.mcpOAuth.Resource(),
-		CSRFToken:       csrf,
-		Error:           message,
-		RequestedScopes: requestedScopes,
-		Scopes:          mcpScopeOptions(requestedScopes),
+		ClientID:         client.ID,
+		ClientName:       client.Name,
+		RedirectURI:      request.FormValue("redirect_uri"),
+		CallbackHost:     callbackHostname(request.FormValue("redirect_uri")),
+		ClientUnverified: client.Source == "dcr",
+		ConsentToken:     request.PostFormValue("consent_token"),
+		State:            request.FormValue("state"),
+		CodeChallenge:    request.FormValue("code_challenge"),
+		Resource:         handlers.mcpOAuth.Resource(),
+		CSRFToken:        csrf,
+		Error:            message,
+		RequestedScopes:  requestedScopes,
+		Scopes:           mcpScopeOptions(requestedScopes),
 	}
 	for _, org := range organizations {
 		data.Organizations = append(data.Organizations, mcpConsentOrganization{
@@ -190,6 +234,14 @@ func (handlers *authHandlers) renderMCPConsentError(response http.ResponseWriter
 	if err := handlers.templates.ExecuteTemplate(response, "mcp_consent", data); err != nil {
 		http.Error(response, "unable to render authorization", http.StatusInternalServerError)
 	}
+}
+
+func callbackHostname(raw string) string {
+	callback, err := delegation.ParseCallback(raw)
+	if err != nil {
+		panic("validated OAuth callback could not be parsed")
+	}
+	return callback.Host
 }
 
 func (handlers *authHandlers) listMCPConsentOrganizations(request *http.Request, userID string) ([]organizations.Organization, error) {
@@ -224,9 +276,12 @@ type mcpConnectionPageEntry struct {
 	ExpiresAt       string
 	Revoked         bool
 	Expired         bool
+	ClientID        string
+	ClientDisabled  bool
 }
 
 func (handlers *authHandlers) showMCPConnections(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
 	if handlers.mcpOAuth == nil {
 		http.NotFound(response, request)
 		return
@@ -266,6 +321,7 @@ func (handlers *authHandlers) showMCPConnections(response http.ResponseWriter, r
 	for _, grant := range page.Grants {
 		data.Connections = append(data.Connections, mcpConnectionPageEntry{
 			ID: grant.ID, ClientName: grant.ClientName, Scopes: grant.Scopes,
+			ClientID: grant.ClientID, ClientDisabled: grant.ClientDisabled,
 			OrganizationIDs: grant.OrganizationIDs,
 			CreatedAt:       grant.CreatedAt.Format(time.RFC3339),
 			ExpiresAt:       grant.ExpiresAt.Format(time.RFC3339),

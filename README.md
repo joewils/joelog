@@ -103,6 +103,11 @@ An opt-in headless MCP endpoint supports delegated collection reads and writes,
 collaboration, private files, reports, audits, inspection, and separately gated
 sensitive drafts. Human attestations remain on the website. See the
 [MCP setup, tool reference, and release gates](docs/headless-mcp.md) before enabling it.
+Client-specific [end-user connection guides](docs/mcp-clients/README.md) and the
+[multi-client rollout plan](docs/mcp-client-connections-plan.md) distinguish
+the existing Claude Desktop pilot from implemented, opt-in self-service onboarding
+that still requires real-client acceptance testing. End-user help is embedded at
+`/help/mcp`; Markdown guide edits require `go generate ./internal/web` and a CSS rebuild.
 
 ## Backup and recovery
 

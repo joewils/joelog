@@ -29,6 +29,7 @@ func (service *Service) RevokeAllDelegatedConnections(ctx context.Context, reaso
 		`UPDATE mcp_oauth_tokens SET revoked_at = UNIX_TIMESTAMP() WHERE revoked_at IS NULL`,
 		`DELETE FROM mcp_mutation_confirmations`,
 		`DELETE FROM mcp_artifact_tickets`,
+		`DELETE FROM mcp_oauth_authorization_returns`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return 0, fmt.Errorf("invalidate delegated credentials and staging: %w", err)

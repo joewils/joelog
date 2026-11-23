@@ -14,6 +14,12 @@ func TestSuperuserCommandsRequireExplicitConfirmationAndReason(t *testing.T) {
 		{"revoke-mcp-grants"},
 		{"revoke-mcp-grants", "--confirm"},
 		{"revoke-mcp-grants", "missing-confirmation", "Restore drill"},
+		{"import-mcp-client"},
+		{"import-mcp-client", "--confirm"},
+		{"disable-mcp-client", "client-id", "--confirm"},
+		{"disable-mcp-client", "--confirm", "Reason"},
+		{"cleanup-mcp-clients"},
+		{"cleanup-mcp-clients", "--confirm"},
 	} {
 		err := run(context.Background(), arguments)
 		if err == nil || !strings.HasPrefix(err.Error(), "usage:") {

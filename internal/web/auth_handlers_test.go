@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joewils/joeffl/internal/delegation"
 	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/organizations"
@@ -614,7 +616,7 @@ func authenticatedMCPTestServer(t *testing.T) authenticatedBrowserServer {
 	return server
 }
 
-func authenticatedTestServerWithMCP(t *testing.T, secureCookies, mcpEnabled bool) http.Handler {
+func authenticatedTestServerWithMCP(t *testing.T, secureCookies, mcpEnabled bool, dcrEnabled ...bool) http.Handler {
 	t.Helper()
 	manager := dbtest.OpenMariaDB(t)
 	authService, err := identity.NewAuthService(manager.Control())
@@ -644,6 +646,10 @@ func authenticatedTestServerWithMCP(t *testing.T, secureCookies, mcpEnabled bool
 		dependencies.MCPClientID = "test-client"
 		dependencies.MCPClientName = "Test MCP Client"
 		dependencies.MCPRedirectURI = "http://127.0.0.1:8765/callback"
+		dependencies.MCPDCREnabled = len(dcrEnabled) == 1 && dcrEnabled[0]
+		if err := delegation.ImportLegacyClient(context.Background(), manager.Control(), dependencies.MCPClientID, dependencies.MCPClientName, dependencies.MCPRedirectURI); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return authenticatedBrowserServer{Handler: NewServer(dependencies), manager: manager}
 }

@@ -41,9 +41,10 @@ and failure behavior.
 
 The headless endpoint and its write/sensitive-form capabilities are independently
 opt-in: `MCP_ENABLED`, `MCP_MUTATIONS_ENABLED`, and
-`MCP_SENSITIVE_FORMS_ENABLED` all default to false. Apply MariaDB migrations
-`00006`-`00009` through controlled deployment before enabling MCP. Configure one
-registered OAuth/PKCE client, preserve the canonical HTTPS Host through proxies,
+`MCP_SENSITIVE_FORMS_ENABLED` all default to false, as does automatic registration
+(`MCP_OAUTH_DCR_ENABLED`). Apply MariaDB migrations
+`00006`-`00010` through controlled deployment before enabling MCP. Import an
+existing OAuth/PKCE registration explicitly, preserve the canonical HTTPS Host through proxies,
 and retain the persistent form/outbox encryption key. SMTP invitation delivery
 runs as a lifecycle-managed retry worker; queued reports are processed explicitly
 with `report_generate`.
@@ -51,10 +52,51 @@ with `report_generate`.
 Before serving a restored database, run
 `bin/joeffl-admin revoke-mcp-grants --confirm "Restored database validation"`
 against that environment to invalidate restored grants, credentials,
-confirmations and transfer tickets. Keep MCP disabled until the independent
+confirmations, transfer tickets and pending login-return records. Keep MCP disabled until the independent
 security/legal gates, restore drill and target-client pilot pass. See
 [MCP setup and operations](docs/headless-mcp.md) for scopes, limits, artifact
 routes, worker behavior, revocation and rollback.
+
+### Multi-client upgrade with an existing Claude connection
+
+1. Review and validate the release, back up and verify restore, then stop the
+   supervised daemon. Replace both binaries with the verified atomic-upload
+   procedure below. Preserve the existing OAuth ID, name, callback and encryption
+   keys; do not require users to reconnect.
+2. With the controlled migration/administration identity and protected
+   configuration loaded, run the **new** admin binary:
+
+   ```sh
+   /home/protected/joeffl-admin migrate
+   /home/protected/joeffl-admin import-mcp-client --confirm "Preserve existing Claude registration"
+   ```
+
+   Latest schema is **10**, required even when MCP is disabled. Import is
+   idempotent/audited and preserves all grant/token rows. A conflicting
+   registration fails explicitly; startup verifies rather than overwriting it.
+   Never start the old schema-9 binary after this migration.
+3. Exit the administration-credential shell. Restart under runtime credentials
+   with `MCP_OAUTH_DCR_ENABLED=false`, preserving the existing independent MCP,
+   write and form flags. Verify health and an existing Claude read and refresh.
+4. Enable `MCP_OAUTH_DCR_ENABLED=true` only for the controlled self-service pilot.
+   Defaults are `MCP_OAUTH_DCR_MAX_CLIENTS=10000` and
+   `MCP_OAUTH_DCR_GLOBAL_PER_MINUTE=120`; peers are separately limited to 30
+   registration attempts/minute by actual TCP identity, not forwarded headers.
+   Verify discovery advertises `/oauth/register`, then follow `/help/mcp`.
+5. Test each real client through production TLS/proxy/GeoIP, expiry and two
+   refresh cycles, independent revocation, then reviewed fixture-only writes.
+   VS Code, ChatGPT, new Claude Desktop/web and consumer Gemini are not certified
+   merely by deploying this code. Gemini refresh, required resource and public
+   authentication-method compatibility remain launch gates. Unsupported secret
+   methods fail; never weaken rotation, PKCE or audience checks to complete a demo.
+
+For a DCR-only deployment leave all three legacy client environment values blank.
+Disabling DCR later removes new registration/discovery only; persistent DCR
+clients continue to work without an artificial static registration. To block a
+specific client use `joeffl-admin disable-mcp-client '<id>' --confirm "<reason>"`;
+Connected clients displays the ID. Use `cleanup-mcp-clients --confirm "<reason>"`
+for bounded, audited cleanup of 30-day unused registrations without grant
+history. See the [operator contract](docs/headless-mcp.md#registration-policy-and-operations).
 
 ### Deploy this release: homepage first, MCP separately
 
@@ -80,6 +122,7 @@ Recommended rollout:
    MCP_ENABLED=false
    MCP_MUTATIONS_ENABLED=false
    MCP_SENSITIVE_FORMS_ENABLED=false
+   MCP_OAUTH_DCR_ENABLED=false
    ```
 
 3. **Back up, stop, replace, and migrate.** Verify a recoverable pre-deploy
@@ -87,7 +130,7 @@ Recommended rollout:
    and verify them. Load the protected environment and run the new
    `/home/protected/joeffl-admin migrate` once with the migration identity, as
    described under **Apply the schema**. This release's latest Goose version is
-   **9**: migrations `00006`-`00009` are required **even with MCP disabled**,
+   **10**: migrations `00006`-`00010` are required **even with MCP disabled**,
    because production startup requires the binary's exact schema version and
    existing account-security workflows now revoke delegated grants.
    Do not set `APP_ENV=development` to bypass controlled production migrations.
@@ -118,7 +161,8 @@ Recommended rollout:
    MCP_OAUTH_REDIRECT_URI='https://client.example/oauth/callback'
    ```
 
-   Restart, then verify canonical-host metadata, OAuth/PKCE login and consent,
+   Run `joeffl-admin import-mcp-client --confirm "<pilot registration reason>"`
+   with the administration identity before restarting. Then verify canonical-host metadata, OAuth/PKCE login and consent,
    tool discovery, collection-scoped reads, denied access to an unconsented
    collection, and immediate connection revocation. Test from the real remote
    client through NFSN's proxy and existing GeoIP policy, not only localhost.
@@ -132,13 +176,13 @@ Recommended rollout:
    timeout budgets. Leave `MCP_SENSITIVE_FORMS_ENABLED=false` unless its separate
    sensitive-data and legal gates are approved.
 
-To disable the feature, set all three flags false and restart. This stops access
+To disable the feature, set all four flags false and restart. This stops access
 but does **not** revoke saved grants: if access must stay invalid after a later
 re-enable, also run the new admin CLI's `revoke-mcp-grants --confirm "<reason>"`.
 Keep traffic stopped during restore-time invalidation. Do not run Goose down
 migrations as feature rollback: preserve receipts, audit history, retained
 documents, and completed reports. Older binaries expecting schema version 5
-will reject version 9; use the tested backup-to-new-database rollback procedure
+will reject version 10; use a schema-compatible rollback build or the tested backup-to-new-database rollback procedure
 below if a compatible code rollback is unavailable.
 
 ## Target architecture
@@ -215,14 +259,22 @@ source directories or web assets need to be uploaded. Do not transfer
 `joeffl.env`, credentials, encryption keys, development data, or local object
 storage.
 
-From the repository root on the build machine, upload the files with `scp`:
+Never overwrite `/home/protected/joeffl` or `/home/protected/joeffl-admin`
+directly. The kernel memory-maps a running executable from its file, so writing
+over the live binary crashes the daemon with `SIGBUS` mid-request, and a
+partially transferred or not-yet-executable file then blocks the supervisor's
+automatic restart with `exec: /home/protected/joeffl: Permission denied`.
+Always upload to temporary names, verify, set permissions, and atomically
+rename into place; `mv` on the same filesystem leaves the old inode intact for
+any still-running process.
+
+From the repository root on the build machine, upload the files with `scp`
+under temporary names:
 
 ```sh
-scp -P <ssh-port> \
-  dist/joeffl \
-  dist/joeffl-admin \
-  dist/SHA256SUMS \
-   <ssh-user>@<ssh-host>:/home/protected/
+scp -P 22 dist/joeffl joewils_joeffl@ssh.nyc1.nearlyfreespeech.net:/home/protected/joeffl.new
+scp -P 22 dist/joeffl-admin joewils_joeffl@ssh.nyc1.nearlyfreespeech.net:/home/protected/joeffl-admin.new
+scp -P 22 dist/SHA256SUMS joewils_joeffl@ssh.nyc1.nearlyfreespeech.net:/home/protected/SHA256SUMS.new
 ```
 
 Or use interactive SFTP:
@@ -230,29 +282,41 @@ Or use interactive SFTP:
 ```text
 sftp -P <ssh-port> <ssh-user>@<ssh-host>
 sftp> cd /home/protected
-sftp> put dist/joeffl
-sftp> put dist/joeffl-admin
-sftp> put dist/SHA256SUMS
+sftp> put dist/joeffl joeffl.new
+sftp> put dist/joeffl-admin joeffl-admin.new
+sftp> put dist/SHA256SUMS SHA256SUMS.new
 sftp> exit
 ```
 
-Then connect with SSH and verify the transferred files:
+Then connect with SSH, verify the transferred files, set permissions, and
+atomically rename them into place:
 
 ```sh
 ssh -p <ssh-port> <ssh-user>@<ssh-host>
 cd /home/protected
-shasum -a 256 --check SHA256SUMS
-file joeffl joeffl-admin
-chmod 750 joeffl joeffl-admin
-chmod 640 SHA256SUMS
+awk '{sub(/joeffl-admin$/, "joeffl-admin.new"); sub(/joeffl$/, "joeffl.new"); print}' SHA256SUMS.new | shasum -a 256 --check
+file joeffl.new joeffl-admin.new
+chgrp web joeffl.new joeffl-admin.new
+chmod 750 joeffl.new joeffl-admin.new
+chmod 640 SHA256SUMS.new
+mv joeffl.new joeffl
+mv joeffl-admin.new joeffl-admin
+mv SHA256SUMS.new SHA256SUMS
 ```
 
 Both checksum lines must report `OK`, and `file` must identify both binaries as
-FreeBSD x86-64 executables. If verification fails, upload all three files again;
-do not edit `SHA256SUMS` on the server.
+FreeBSD x86-64 executables. The group must be `web` with mode `750`: the NFSN
+daemon runs as the `web` identity, which otherwise cannot execute the binaries
+and the supervisor fails with `exec: /home/protected/joeffl: Permission denied`.
+If verification fails, upload all three files again;
+do not edit `SHA256SUMS` on the server, and do not rename unverified files into
+place.
 
-For an update, stop the NFSN daemon before overwriting the binaries, repeat the
-same transfer and verification commands, and then start the daemon again.
+For an update, stop the NFSN daemon, repeat the same transfer, verification,
+`chmod`, and `mv` commands, and then start the daemon again. The atomic rename
+protects the running process if the daemon is accidentally left running, but
+stopping it first remains required so the restart picks up the new binary and
+migrations in a controlled order.
 
 ## Provision MariaDB
 
@@ -432,15 +496,17 @@ Create `/home/protected/joeffl.env` as a POSIX shell file and restrict its
 permissions. Configure the validated MariaDB connection contract directly:
 
 ```sh
-umask 077
+umask 027
 test -e /home/protected/joeffl.env || \
-   install -m 600 /dev/null /home/protected/joeffl.env
-chmod 600 /home/protected/joeffl.env
+   install -m 640 -g web /dev/null /home/protected/joeffl.env
+chgrp web /home/protected/joeffl.env
+chmod 640 /home/protected/joeffl.env
 ```
 
 Edit this file only through the protected shell. Do not place it in `dist`, copy
-it through a public directory, or commit it to source control. Confirm the NFSN
-`web` daemon identity can read it without granting access to other users.
+it through a public directory, or commit it to source control. Group `web` with
+mode `640` lets the daemon identity source the file while denying all other
+users; never use `644` or other world-readable modes for secrets.
 Populate it with:
 
 ```sh
@@ -453,6 +519,9 @@ ADMIN_MUTATIONS_ENABLED=false
 MCP_ENABLED=false
 MCP_MUTATIONS_ENABLED=false
 MCP_SENSITIVE_FORMS_ENABLED=false
+MCP_OAUTH_DCR_ENABLED=false
+MCP_OAUTH_DCR_MAX_CLIENTS=10000
+MCP_OAUTH_DCR_GLOBAL_PER_MINUTE=120
 # Add the registered OAuth client settings only for an approved MCP pilot.
 
 MARIADB_ADDRESS=<nfsn-database-host>:<port>
@@ -567,8 +636,10 @@ set +a
 exec /home/protected/joeffl
 ```
 
-Make it executable by the daemon identity. The final `exec` keeps JoeLog in the
-foreground and delivers termination signals directly for graceful shutdown.
+Set group `web` with mode `750` (`chgrp web run-joeffl.sh && chmod 750
+run-joeffl.sh`) so the daemon identity can execute it. The final `exec` keeps
+JoeLog in the foreground and delivers termination signals directly for graceful
+shutdown.
 
 ## Demo site (optional)
 
@@ -680,8 +751,10 @@ For each update:
 2. Build both FreeBSD binaries and generate `SHA256SUMS`.
 3. Create and verify a pre-deploy MariaDB backup.
 4. Stop the NFSN daemon.
-5. Transfer the two binaries and `SHA256SUMS` with the commands above.
-6. Verify both checksums and binary formats on the NFSN host.
+5. Transfer the two binaries and `SHA256SUMS` under temporary names with the
+   commands above.
+6. Verify both checksums and binary formats, set permissions, and atomically
+   rename the files into place on the NFSN host.
 7. Apply migrations once with the migration identity and verify the schema.
 8. Start the daemon and complete the health and smoke checks.
 9. Verify the first post-deploy backup before completing the update.

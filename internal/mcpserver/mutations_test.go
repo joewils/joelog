@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/joewils/joeffl/internal/delegation"
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
@@ -42,7 +41,7 @@ func newMutationFixture(t *testing.T) mutationFixture {
 		t.Fatal(err)
 	}
 	orgID = org.ID
-	oauth, err := delegation.NewOAuthServer(manager.DB(), "https://mcp.example.test", "https://mcp.example.test/mcp", "test-client", "Test Client", "http://127.0.0.1:8765/callback")
+	oauth, err := newTestOAuthServer(manager.DB(), "https://mcp.example.test", "https://mcp.example.test/mcp", "test-client", "Test Client", "http://127.0.0.1:8765/callback")
 	if err != nil {
 		t.Fatal(err)
 	}
