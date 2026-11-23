@@ -56,6 +56,91 @@ security/legal gates, restore drill and target-client pilot pass. See
 [MCP setup and operations](docs/headless-mcp.md) for scopes, limits, artifact
 routes, worker behavior, revocation and rollback.
 
+### Deploy this release: homepage first, MCP separately
+
+The homepage MCP section, templates, CSS, protocol implementation, and migrations
+are embedded in the application binaries. Rebuild and deploy **both** binaries;
+uploading the homepage template or stylesheet alone does not update the site.
+The homepage promotion is visible even when the MCP endpoint is disabled and
+explicitly describes a controlled rollout.
+
+Recommended rollout:
+
+1. **Validate and stage the release.** Review the complete source diff, including
+   any other uncommitted changes, and use the build and update procedures below.
+   Run the MariaDB-backed regression suite, accessibility checks, and MCP/
+   delegation race tests. Do not treat successful compilation as a release gate.
+   During implementation, the full suite exposed a collaboration downgrade-policy
+   test disagreement and a disposable-database cleanup failure; reconcile the
+   policy test and obtain a clean release-validation run before production.
+2. **Deploy with all MCP flags off.** Set the following explicitly in the
+   protected environment file, preserving the existing encryption keys:
+
+   ```sh
+   MCP_ENABLED=false
+   MCP_MUTATIONS_ENABLED=false
+   MCP_SENSITIVE_FORMS_ENABLED=false
+   ```
+
+3. **Back up, stop, replace, and migrate.** Verify a recoverable pre-deploy
+   backup, stop the supervised daemon, upload both new binaries and checksums,
+   and verify them. Load the protected environment and run the new
+   `/home/protected/joeffl-admin migrate` once with the migration identity, as
+   described under **Apply the schema**. This release's latest Goose version is
+   **9**: migrations `00006`-`00009` are required **even with MCP disabled**,
+   because production startup requires the binary's exact schema version and
+   existing account-security workflows now revoke delegated grants.
+   Do not set `APP_ENV=development` to bypass controlled production migrations.
+4. **Restart with runtime credentials.** Exit the migration-credential shell
+   before restarting the daemon; its run script must load the protected runtime
+   configuration, not the migration identity. Check health, sign-in, and existing
+   collection workflows. Verify the homepage's MCP section and hero link:
+
+   ```sh
+   curl --fail --show-error --silent https://www.joelog.com/healthz
+   curl --fail --show-error --silent https://www.joelog.com/ | grep -F 'Native MCP integration'
+   ```
+
+   Spot-check the section on desktop and mobile, its registration CTA, and
+   `/mcp` remaining unavailable while disabled. No CDN asset upload is needed;
+   purge an upstream homepage cache only if one is configured.
+5. **Pilot read-only MCP later.** After the MCP release gates pass, register a
+   compatible OAuth client and add the settings below to the protected
+   environment. Use the actual public canonical origin and the client's exact
+   callback URI; the callback shown is only a placeholder.
+
+   ```sh
+   MCP_ENABLED=true
+   MCP_MUTATIONS_ENABLED=false
+   MCP_SENSITIVE_FORMS_ENABLED=false
+   MCP_OAUTH_CLIENT_ID='<registered-public-client-id>'
+   MCP_OAUTH_CLIENT_NAME='JoeLog pilot client'
+   MCP_OAUTH_REDIRECT_URI='https://client.example/oauth/callback'
+   ```
+
+   Restart, then verify canonical-host metadata, OAuth/PKCE login and consent,
+   tool discovery, collection-scoped reads, denied access to an unconsented
+   collection, and immediate connection revocation. Test from the real remote
+   client through NFSN's proxy and existing GeoIP policy, not only localhost.
+   An unauthenticated `POST /mcp` should return `401` with protected-resource
+   discovery information; cookies alone must not grant access.
+6. **Enable writes only after the pilot.** Set `MCP_MUTATIONS_ENABLED=true`
+   and restart after verifying confirmations, idempotent retries, stale-version
+   rejection, private uploads/downloads, report processing, and invitation
+   delivery/status. Confirm SMTP and the managed outbox worker are functional,
+   preserve `FORM_4473_ENCRYPTION_KEY`, and accommodate the documented HTTP/body/
+   timeout budgets. Leave `MCP_SENSITIVE_FORMS_ENABLED=false` unless its separate
+   sensitive-data and legal gates are approved.
+
+To disable the feature, set all three flags false and restart. This stops access
+but does **not** revoke saved grants: if access must stay invalid after a later
+re-enable, also run the new admin CLI's `revoke-mcp-grants --confirm "<reason>"`.
+Keep traffic stopped during restore-time invalidation. Do not run Goose down
+migrations as feature rollback: preserve receipts, audit history, retained
+documents, and completed reports. Older binaries expecting schema version 5
+will reject version 9; use the tested backup-to-new-database rollback procedure
+below if a compatible code rollback is unavailable.
+
 ## Target architecture
 
 ```text
@@ -364,6 +449,11 @@ HTTP_ADDRESS=127.0.0.1:<proxy-port>
 PUBLIC_BASE_URL=https://www.joelog.com
 ADMIN_BASE_URL=https://admin.logs.example.com
 ADMIN_MUTATIONS_ENABLED=false
+
+MCP_ENABLED=false
+MCP_MUTATIONS_ENABLED=false
+MCP_SENSITIVE_FORMS_ENABLED=false
+# Add the registered OAuth client settings only for an approved MCP pilot.
 
 MARIADB_ADDRESS=<nfsn-database-host>:<port>
 MARIADB_DATABASE=<database-name>

@@ -181,6 +181,9 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 			return nil, fmt.Errorf("scan user organization: %w", err)
 		}
 		organization.Plan = entitlements.EffectivePlan(organization.Plan, organization.PlanStatus, organization.PeriodEnd, time.Now())
+		if organization.Role != string(RoleOwner) && !entitlements.ForPlan(organization.Plan).CanCollaborate {
+			continue
+		}
 		organizations = append(organizations, organization)
 	}
 	if err := rows.Err(); err != nil {
@@ -357,6 +360,9 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 		return Organization{}, fmt.Errorf("load user organization: %w", err)
 	}
 	organization.Plan = entitlements.EffectivePlan(organization.Plan, organization.PlanStatus, organization.PeriodEnd, time.Now())
+	if organization.Role != string(RoleOwner) && !entitlements.ForPlan(organization.Plan).CanCollaborate {
+		return Organization{}, ErrForbidden
+	}
 	return organization, nil
 }
 
