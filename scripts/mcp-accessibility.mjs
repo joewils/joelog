@@ -20,23 +20,35 @@ try {
     allowedOrigins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
   );
   const page = await context.newPage();
-  const scan = async (label) => {
+  const scan = async (label, selector) => {
     await page.waitForLoadState("networkidle");
     for (const width of widths) {
       await page.setViewportSize({ width, height: 900 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${label}: overflow at ${width}px`);
-      const results = await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-        .analyze();
+      const builder = new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]);
+      if (selector) builder.include(selector);
+      const results = await builder.analyze();
       assert.deepEqual(results.violations.map(({ id, impact, nodes }) => ({
         id, impact, nodes: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
       })), [], `${label}: axe at ${width}px`);
       scans++;
     }
   };
-  for (const path of ["/help/mcp", "/help/mcp/vscode", "/help/mcp/chatgpt", "/help/mcp/gemini", "/help/mcp/claude"]) {
-    const response = await page.goto(config.baseURL + path);
+  const guidePaths = ["/help/mcp", "/help/mcp/vscode", "/help/mcp/chatgpt", "/help/mcp/gemini", "/help/mcp/claude"];
+  const dashboard = await page.goto(config.baseURL + "/app");
+  assert.equal(dashboard.status(), 200);
+  const navigation = page.getByRole("navigation", { name: "MCP help", exact: true });
+  assert.deepEqual(await navigation.getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href"))), guidePaths);
+  await scan("MCP sidebar", '[aria-labelledby="mcp-navigation-title"]');
+  for (const path of guidePaths) {
+    await page.goto(config.baseURL + "/app");
+    const link = navigation.locator(`a[href="${path}"]`);
+    await link.focus();
+    assert.equal(await link.evaluate((element) => document.activeElement === element), true, `${path}: link cannot receive keyboard focus`);
+    const [response] = await Promise.all([page.waitForNavigation(), page.keyboard.press("Enter")]);
     assert.equal(response.status(), 200);
+    assert.equal(new URL(page.url()).pathname, path);
     await scan(path);
   }
   await page.goto(config.baseURL + "/account/connections");

@@ -9,6 +9,9 @@ user-reported successful production pilot; new automatic connections in every
 client and Claude web still need real-client acceptance testing. Consumer Gemini
 remains compatibility-gated, especially for refresh tokens.
 
+In the app sidebar, open **MCP** for the connection overview and each client's
+setup guide. Help remains available even when MCP connections are disabled.
+
 | Your client | Setup guide | JoeLog status |
 | --- | --- | --- |
 | VS Code with Copilot | [VS Code](vscode.md) | Server ready for opt-in pilot; real-client testing pending |
