@@ -21,7 +21,7 @@ setup guide. Help remains available even when MCP connections are disabled.</p>
 <tr>
 <td>VS Code with Copilot</td>
 <td><a href="/help/mcp/vscode">VS Code</a></td>
-<td>Server ready for opt-in pilot; real-client testing pending</td>
+<td>Production pilot successful 2026-12-21; URL-only setup after the callback fix is deployed</td>
 </tr>
 <tr>
 <td>ChatGPT</td>
@@ -170,35 +170,25 @@ callback URLs/query strings, codes, authorization headers, cookies, tokens,
 request bodies, environment files, or private record contents.</p>
 {{end}}
 {{define "mcp_help_content_vscode"}}
-<p><strong>Status: Server implemented for opt-in pilots, not yet JoeLog-certified.</strong>
-The operator must deploy, migrate, and enable automatic registration first.
-The existing Claude registration is not a VS Code registration.
-Last documentation check: 2026-11-23.</p>
+<p><strong>Status:</strong> Production pilot succeeded on 2026-12-21 with VS Code 1.151.1 and
+Copilot: sign-in, consent, and read-only tool calls worked. That pilot needed a
+manually entered client ID because JoeLog rejected two of VS Code's automatic
+registration callbacks. With that fix deployed, setup needs only the server URL.
+Last documentation check: 2026-12-21.</p>
 <h2 id="requirements">Requirements</h2>
 <ul>
 <li>A current VS Code installation with Copilot chat/tools and permission to add
 remote MCP servers. Organization policy may restrict this.</li>
 <li>Complete the <a href="/help/mcp#before-connecting">JoeLog prerequisites and privacy review</a>.</li>
 </ul>
-<h2 id="add-the-remote-server">Add the remote server</h2>
+<h2 id="connect-url-only">Connect (URL only)</h2>
 <ol>
-<li>With <strong>Copilot</strong> selected in Chat, open <strong>Chat: Open Customizations</strong> and
-choose <strong>MCP Servers</strong>.</li>
-<li>Add a server in the user/Copilot Global group.</li>
-<li>Select <strong>HTTP</strong>, enter <code>https://www.joelog.com/mcp</code>, and name it <code>joelog</code>.</li>
-<li>Review the server trust prompt and authenticate when prompted.</li>
-<li>Complete <a href="/help/mcp#choose-permissions-in-joelog">JoeLog consent</a> in the browser.</li>
-<li>Enable JoeLog tools for your chat and run the
-<a href="/help/mcp#test-the-connection-without-changing-data">read-only tests</a>.</li>
-</ol>
-<p>When enabled, DCR registers the client automatically; no client secret or
-manually supplied bearer token is needed.</p>
-<h3 id="optional-configuration-file">Optional configuration file</h3>
-<p>Current Copilot uses the native <code>mcpServers</code> format. Merge this entry into your
-personal <code>~/.copilot/mcp-config.json</code> on the host where Copilot runs:</p>
+<li>
+<p>Open <strong>Chat: Open Customizations</strong> -&gt; <strong>MCP Servers</strong> and add a server, or
+merge this entry into <code>~/.copilot/mcp-config.json</code>:</p>
 <pre tabindex="0" aria-label="Code example"><code class="language-json">{
   &quot;mcpServers&quot;: {
-    &quot;joelog&quot;: {
+    &quot;JoeLog&quot;: {
       &quot;type&quot;: &quot;http&quot;,
       &quot;url&quot;: &quot;https://www.joelog.com/mcp&quot;,
       &quot;tools&quot;: [&quot;*&quot;]
@@ -206,38 +196,69 @@ personal <code>~/.copilot/mcp-config.json</code> on the host where Copilot runs:
   }
 }
 </code></pre>
-<p>Prefer the UI if you are unsure which host/profile owns the configuration. Do
-not overwrite unrelated servers. <code>tools: [&quot;*&quot;]</code> makes discovered tools available
-to the client; it does not grant JoeLog permissions or bypass approvals.</p>
-<p>Older editor-managed configurations use a different <code>servers</code> schema, commonly
-in <code>.vscode/mcp.json</code>. Do not mix formats. For an operator-approved static pilot,
-the native field is <code>oauthClientId</code>; the older editor equivalent is
-<code>oauth.clientId</code>. Use only the operator-provided VS Code registration, not
-<code>claude-desktop</code>. Static-pilot setup is not the self-service path.</p>
-<h2 id="using-and-disconnecting">Using and disconnecting</h2>
-<ul>
-<li>Choose a tool-enabled/agent chat mode and enable JoeLog in the tool picker.
-Approve the initial read-only calls individually while testing.</li>
-<li>Trusting the server, signing in, and approving a tool are separate decisions.</li>
-<li>If tool availability changes, restart/refresh the MCP server through its
-actions and start a fresh chat. Additional permissions require JoeLog consent.</li>
-<li>Use <a href="/help/mcp#disconnect-and-verify">JoeLog-side revocation</a> before removing
-the server configuration.</li>
-</ul>
+</li>
+<li>
+<p>Start or restart the server. When prompted, trust it and allow sign-in.
+VS Code registers itself automatically; you do not need a client ID or secret.</p>
+</li>
+<li>
+<p>In the browser, sign in to JoeLog and complete
+<a href="/help/mcp#choose-permissions-in-joelog">consent</a>.</p>
+</li>
+<li>
+<p>Return to VS Code and run the
+<a href="/help/mcp#test-the-connection-without-changing-data">read-only tests</a>.</p>
+</li>
+</ol>
+<p>Do not overwrite other servers when editing the file. <code>tools: [&quot;*&quot;]</code> makes tools
+visible to Copilot; it does not grant JoeLog permissions or bypass approvals.
+Trusting the server, signing in, and approving a tool call are separate steps.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="vs-code-asks-for-a-client-id-client-id-is-required">VS Code asks for a client ID (&quot;Client ID is required&quot;)</h3>
+<p>The <strong>Add Client Registration Details</strong> prompt means automatic registration
+failed. Usually, the JoeLog deployment predates support for all VS Code
+callbacks, or the operator disabled registration. Ask the operator to deploy the
+current release. Do not reuse a client ID from Claude, ChatGPT, or another user.</p>
+<p>Until the operator updates JoeLog, cancel the prompt and register a VS Code
+client once:</p>
+<pre tabindex="0" aria-label="Code example"><code class="language-sh">curl -sS -X POST https://www.joelog.com/oauth/register \
+  -H 'Content-Type: application/json' \
+  --data '{&quot;client_name&quot;:&quot;VS Code Copilot&quot;,&quot;token_endpoint_auth_method&quot;:&quot;none&quot;,
+    &quot;redirect_uris&quot;:[&quot;http://127.0.0.1:33418/&quot;,&quot;https://vscode.dev/redirect&quot;]}'
+</code></pre>
+<p>Copy only the returned <code>client_id</code>. It is a public identifier, not a secret.
+Add it to the server entry as <code>&quot;oauthClientId&quot;: &quot;&lt;client_id&gt;&quot;</code>, restart the
+server, and leave the client secret blank if prompted. Keep the callback URIs
+exact, including the trailing <code>/</code> after the port.</p>
+<h3 id="browser-shows-invalid-authorization-request">Browser shows &quot;invalid authorization request&quot;</h3>
+<p>The callback URI or client ID sent by VS Code does not match a JoeLog
+registration. This happens if a manually registered loopback callback lacks
+the trailing slash or an ID belongs to another client. Use the registration
+command above to get a new ID, update <code>oauthClientId</code>, and retry. When sharing
+the URL with support, include only <code>redirect_uri</code>; never include <code>state</code>,
+<code>code</code>, or tokens.</p>
+<h3 id="configuration-seems-ignored">Configuration seems ignored</h3>
+<p>Copilot reads <code>~/.copilot/mcp-config.json</code> on the host where it runs. VS Code's
+editor-level <code>.vscode/mcp.json</code> uses a different <code>servers</code> schema, and its
+<code>oauth.clientId</code> setting is not passed to the Copilot agent harness. Do not mix
+formats. For Remote SSH or containers, edit the file on the remote host.</p>
+<h3 id="a-wrong-client-id-is-saved">A wrong client ID is saved</h3>
+<p>Remove its saved registration from the <strong>Accounts</strong> menu: <strong>Manage Dynamic
+Authentication Providers...</strong> (or <strong>Remove Dynamic Authentication Providers</strong>).
+Then remove any stale <code>oauthClientId</code>, restart the server, and sign in again.</p>
+<h3 id="other-problems">Other problems</h3>
 <ul>
-<li><strong>Browser returns to an invalid callback:</strong> report the error and VS Code
-version. The operator must support the correct loopback or HTTPS callback;
-you should not edit redirect URLs.</li>
-<li><strong>Local callback port unavailable:</strong> retry once after closing the failed
-connection. The integration must handle permitted port fallback; do not change
+<li><strong>Local callback port unavailable:</strong> close the failed attempt and retry once.
+JoeLog accepts any loopback port for VS Code registrations. Do not change
 firewalls or expose a local listener publicly.</li>
-<li><strong>Remote SSH/container workspace:</strong> configuration and credentials may live on
-a different host. Follow the VS Code remote configuration guidance.</li>
-<li><strong>Authentication required repeatedly:</strong> report a sanitized error/request ID;
-do not paste a browser cookie or token into configuration.</li>
+<li><strong>Connected but no tools:</strong> enable JoeLog in the chat tool picker, restart the
+server, and start a new chat. Additional permissions require JoeLog consent.</li>
+<li><strong>Repeated authentication prompts:</strong> report the VS Code version, time, and
+request ID shown. Do not paste a browser cookie or token into configuration.</li>
 </ul>
-<p>See <a href="/help/mcp#troubleshooting">shared troubleshooting</a>.</p>
+<h2 id="disconnecting">Disconnecting</h2>
+<p>Use <a href="/help/mcp#disconnect-and-verify">JoeLog-side revocation</a> first, then remove
+the server entry. See <a href="/help/mcp#troubleshooting">shared troubleshooting</a>.</p>
 <p>Official references:
 <a href="https://code.visualstudio.com/docs/agents/reference/mcp-configuration">configuration</a>,
 <a href="https://code.visualstudio.com/docs/agent-customization/mcp-servers">adding and using servers</a>.</p>

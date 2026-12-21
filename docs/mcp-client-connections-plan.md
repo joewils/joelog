@@ -104,6 +104,9 @@ redirect an authorization response anywhere in that family.
   Bind the actual redirect to the issued code and match it exactly on exchange.
   Do not admit arbitrary HTTP URLs, LAN addresses, `0.0.0.0`, or suffix matches.
   Add `localhost` or Insiders variants only with separate validation and tests.
+  Verified 2026-12-21 (VS Code 1.151.1): DCR registers all of
+  `https://insiders.vscode.dev/redirect`, `https://vscode.dev/redirect`,
+  `http://127.0.0.1/`, and `http://127.0.0.1:33418/`; JoeLog accepts all four.
 - **ChatGPT:** Read the exact callback from the connection/registration.
   Current documentation distinguishes
   `https://chatgpt.com/connector_platform_oauth_redirect` from

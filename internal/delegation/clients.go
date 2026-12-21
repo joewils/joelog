@@ -93,13 +93,16 @@ func approvedDCRCallback(raw string) bool {
 		return false
 	}
 	if loopbackCallback(u) {
-		return u.Port() != ""
+		// RFC 8252 §7.3: a portless loopback registration means any port.
+		// DCR loopback clients already receive port fallback, so this grants
+		// no additional callback destinations. VS Code registers this form.
+		return true
 	}
 	if u.Scheme != "https" || u.Port() != "" || u.Host != strings.ToLower(u.Host) {
 		return false
 	}
 	switch u.Host {
-	case "vscode.dev":
+	case "vscode.dev", "insiders.vscode.dev":
 		return u.Path == "/redirect"
 	case "claude.ai":
 		return u.Path == "/api/mcp/auth_callback"
@@ -142,7 +145,7 @@ func matchesCallback(registered, actual string, allowPortVariation bool) bool {
 	base, err := ParseCallback(registered)
 	target, targetErr := ParseCallback(actual)
 	return err == nil && targetErr == nil && loopbackCallback(base) && loopbackCallback(target) &&
-		base.Port() != "" && target.Port() != "" && base.Hostname() == target.Hostname() &&
+		target.Port() != "" && base.Hostname() == target.Hostname() &&
 		base.Path == target.Path && base.RawQuery == target.RawQuery && base.ForceQuery == target.ForceQuery
 }
 

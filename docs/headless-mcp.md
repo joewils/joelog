@@ -131,12 +131,16 @@ cannot expand them. If authorization omits scopes, the default is the allowed
 intersection of identity, collection, and inventory reads, shown unchecked.
 
 Approved callback profiles are Claude's hosted callback; VS Code's HTTPS
-`vscode.dev/redirect` and HTTP `127.0.0.1`/`[::1]` loopback; ChatGPT's stable or
+`vscode.dev/redirect` and `insiders.vscode.dev/redirect` and HTTP
+`127.0.0.1`/`[::1]` loopback; ChatGPT's stable or
 single-segment connector callback; and Google's production
 `oauth-redirect.googleusercontent.com/r/{id}` or `/a/{id}`. Sandbox hosts,
 localhost, arbitrary HTTP/LAN callbacks, encoded/ambiguous paths, userinfo,
 fragments, and unrelated vendor paths are rejected. DCR loopback registrations
-allow RFC 8252 port fallback while preserving IP, path and query; the actual
+allow RFC 8252 port fallback while preserving IP, path and query; a portless
+loopback registration (VS Code sends `http://127.0.0.1/`) matches any port.
+Registration is all-or-nothing: one rejected callback fails the request, and
+VS Code then falls back to prompting for a manual client ID. The actual
 authorization callback must match **exactly** at code exchange.
 
 There are 30 registration attempts/minute/TCP peer and eight concurrent

@@ -14,7 +14,7 @@ setup guide. Help remains available even when MCP connections are disabled.
 
 | Your client | Setup guide | JoeLog status |
 | --- | --- | --- |
-| VS Code with Copilot | [VS Code](vscode.md) | Server ready for opt-in pilot; real-client testing pending |
+| VS Code with Copilot | [VS Code](vscode.md) | Production pilot successful 2026-12-21; URL-only setup after the callback fix is deployed |
 | ChatGPT | [ChatGPT](chatgpt.md) | Server ready for opt-in pilot; account/workspace eligibility and testing pending |
 | Consumer Gemini app | [Gemini](gemini.md) | Callback profile implemented; account eligibility and token compatibility gates remain |
 | Claude Desktop or web | [Claude](claude.md) | Desktop static pilot reported successful; automatic onboarding and web pilot pending |

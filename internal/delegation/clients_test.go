@@ -24,6 +24,7 @@ func TestDCRCallbackProfiles(t *testing.T) {
 		"https://chatgpt.com/connector_platform_oauth_redirect",
 		"https://chatgpt.com/connector/oauth/opaque-id",
 		"https://vscode.dev/redirect", "http://127.0.0.1:33418/",
+		"https://insiders.vscode.dev/redirect", "http://127.0.0.1/",
 		"http://[::1]:33419/callback?session=pilot",
 		"https://oauth-redirect.googleusercontent.com/r/gemini-app",
 		"https://oauth-redirect.googleusercontent.com/a/app_123",
@@ -48,7 +49,8 @@ func TestDCRCallbackProfiles(t *testing.T) {
 		"https://test.oauth-redirect.googleusercontent.com/r/app",
 		"https://oauth-redirect.googleusercontent.com.attacker.test/r/app",
 		"http://localhost:33418/", "http://127.0.0.2:33418/", "http://192.168.1.1:33418/",
-		"http://0.0.0.0:33418/", "http://127.0.0.1/", "http://127.0.0.1:0/",
+		"http://0.0.0.0:33418/", "http://localhost/", "http://127.0.0.1:0/",
+		"https://insiders.vscode.dev/redirect/elsewhere", "https://evil.vscode.dev/redirect",
 		"http://127.0.0.1:99999/", "https://claude.ai/api/mcp/auth_callback\n",
 		"https://claude.ai/api/mcp/auth_callback?bad=%ZZ",
 	} {
@@ -63,6 +65,15 @@ func TestDCRCallbackProfiles(t *testing.T) {
 	for _, raw := range []string{"http://127.0.0.1:33419/elsewhere?session=a", "http://127.0.0.1:33419/callback?session=b", "http://[::1]:33419/callback?session=a"} {
 		if c.AllowsRedirect(raw) {
 			t.Errorf("port fallback changed callback identity: %q", raw)
+		}
+	}
+	portless := Client{Source: "dcr", RedirectURIs: []string{"http://127.0.0.1/"}}
+	if !portless.AllowsRedirect("http://127.0.0.1:52011/") || !portless.AllowsRedirect("http://127.0.0.1/") {
+		t.Fatal("portless loopback registration rejected an RFC 8252 port")
+	}
+	for _, raw := range []string{"http://127.0.0.1:52011/elsewhere", "http://[::1]:52011/"} {
+		if portless.AllowsRedirect(raw) {
+			t.Errorf("portless loopback changed callback identity: %q", raw)
 		}
 	}
 	c.Source = "legacy"
@@ -159,6 +170,34 @@ func tokenForm(t *testing.T, s *OAuthServer, clientID string, values url.Values)
 		t.Fatalf("invalid token JSON: %v", err)
 	}
 	return response, result
+}
+
+func TestDCRAcceptsVSCodeRegistrationRequest(t *testing.T) {
+	s, db, _ := newDCRTestServer(t, OAuthOptions{})
+	// Mirrors VS Code's fetchDynamicRegistration body; one rejected callback
+	// makes VS Code fall back to a manual client ID prompt.
+	response := registrationResponse(s, `{"client_name":"Visual Studio Code","client_uri":"https://code.visualstudio.com",
+		"grant_types":["authorization_code","refresh_token"],"response_types":["code"],
+		"redirect_uris":["https://insiders.vscode.dev/redirect","https://vscode.dev/redirect","http://127.0.0.1/","http://127.0.0.1:33418/"],
+		"scope":"identity:read organizations:read inventory:read","token_endpoint_auth_method":"none","application_type":"native"}`)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("VS Code registration rejected: status=%d body=%s", response.Code, response.Body.String())
+	}
+	var result struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	client, err := LoadClient(context.Background(), db, result.ClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, redirect := range []string{"http://127.0.0.1:33418/", "http://127.0.0.1:50123/", "https://insiders.vscode.dev/redirect"} {
+		if !client.AllowsRedirect(redirect) {
+			t.Errorf("VS Code callback %q not allowed", redirect)
+		}
+	}
 }
 
 func TestMultipleOAuthClientsPersistAndRemainIsolated(t *testing.T) {
