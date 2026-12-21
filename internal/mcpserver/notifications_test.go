@@ -12,6 +12,7 @@ import (
 
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -39,9 +40,7 @@ func TestInvitationEncryptedOutboxRetriesAndReceiptPlanReplay(t *testing.T) {
 	fixture.server.dependencies.PublicBaseURL = "https://app.example.test"
 	var logs bytes.Buffer
 	fixture.server.dependencies.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	if _, err := fixture.manager.DB().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, fixture.orgID); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.SetOrganizationPlan(t, fixture.manager.DB(), fixture.orgID, "collector_plus")
 	input := inviteMutationInput{Email: "recipient@example.test", Role: organizations.RoleCollaborator}
 	token := fixture.confirmation(t, "collaboration_invite", input)
 	var invitation organizations.Invitation
@@ -115,6 +114,8 @@ func TestInvitationEncryptedOutboxRetriesAndReceiptPlanReplay(t *testing.T) {
 	if _, err := fixture.manager.DB().Exec(`UPDATE memberships SET role = 'collaborator' WHERE organization_id = ? AND user_id = ?`, fixture.orgID, fixture.actor); err != nil {
 		t.Fatal(err)
 	}
+	// Plans belong to the owner, so keep a Collector Plus owner while the actor is demoted.
+	dbtest.SetOrganizationPlan(t, fixture.manager.DB(), fixture.orgID, "collector_plus")
 	statusInput := notificationStatusInput{OrganizationID: fixture.orgID, InvitationID: invitation.ID}
 	statusArgs, _ := json.Marshal(statusInput)
 	_, deniedStatus, err := fixture.server.notificationStatus(fixture.ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: statusArgs}}, statusInput)
@@ -124,9 +125,7 @@ func TestInvitationEncryptedOutboxRetriesAndReceiptPlanReplay(t *testing.T) {
 	if _, err := fixture.manager.DB().Exec(`UPDATE memberships SET role = 'owner' WHERE organization_id = ? AND user_id = ?`, fixture.orgID, fixture.actor); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fixture.manager.DB().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, fixture.orgID); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.SetOrganizationPlan(t, fixture.manager.DB(), fixture.orgID, "starter")
 	downgraded := fixture.server.mutate(fixture.ctx, fixture.orgID, "team:manage", "collaboration_invite", input, "invite-key", token, true, run)
 	if downgraded.OK || downgraded.Error.Code != "plan_unavailable" {
 		t.Fatalf("downgraded receipt replay bypassed entitlement: %+v", downgraded.Error)
@@ -139,9 +138,7 @@ func TestNotificationRollbackAndRevocationCancelDelivery(t *testing.T) {
 	fixture.server.dependencies.Mailer = mailer
 	fixture.server.dependencies.Form4473Key = bytes.Repeat([]byte{9}, 32)
 	fixture.server.dependencies.PublicBaseURL = "https://app.example.test"
-	if _, err := fixture.manager.DB().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, fixture.orgID); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.SetOrganizationPlan(t, fixture.manager.DB(), fixture.orgID, "collector_plus")
 	input := inviteMutationInput{Email: "recipient@example.test", Role: organizations.RoleCollaborator}
 	token := fixture.confirmation(t, "collaboration_invite", input)
 	result := fixture.server.mutate(fixture.ctx, fixture.orgID, "team:manage", "collaboration_invite", input, "rollback-invite", token, true,

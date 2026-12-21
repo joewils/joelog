@@ -16,7 +16,10 @@ const (
 )
 
 type Entitlements struct {
-	Plan                  Plan
+	Plan Plan
+	// OwnerUserID is the plan holder whose quotas span every collection they own.
+	// It is empty for collections without an owner.
+	OwnerUserID           string
 	LifetimeFirearmLimit  int64
 	DocumentByteLimit     int64
 	CanUploadDocuments    bool
@@ -57,4 +60,28 @@ func EffectivePlan(plan Plan, status, currentPeriodEnd string, now time.Time) Pl
 		}
 	}
 	return PlanStarter
+}
+
+// Plans lists every assignable plan from least to most capable.
+var Plans = []Plan{PlanStarter, PlanCollector, PlanCollectorPlus}
+
+// SubscriptionStatuses lists every stored subscription lifecycle state.
+var SubscriptionStatuses = []string{"active", "past_due", "grace_period", "canceled", "expired"}
+
+func ValidPlan(plan Plan) bool {
+	for _, candidate := range Plans {
+		if plan == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidSubscriptionStatus(status string) bool {
+	for _, candidate := range SubscriptionStatuses {
+		if status == candidate {
+			return true
+		}
+	}
+	return false
 }

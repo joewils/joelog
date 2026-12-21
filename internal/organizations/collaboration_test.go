@@ -12,6 +12,7 @@ import (
 
 	"github.com/joewils/joeffl/internal/identity"
 	platformdb "github.com/joewils/joeffl/internal/platform/database"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
 func TestInvitationAcceptanceIsEmailBoundAndSingleUse(t *testing.T) {
@@ -60,9 +61,7 @@ func TestInvitationAcceptanceIsEmailBoundAndSingleUse(t *testing.T) {
 func TestStarterPlanCannotInvite(t *testing.T) {
 	manager := openTestManager(t)
 	owner, organization := createOwnerOrganization(t, manager, "starter@example.com", "starter-ffl")
-	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, organization.ID); err != nil {
-		t.Fatalf("set Starter plan: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, manager.Control(), organization.ID, "starter")
 	service := NewCollaborationService(manager.Control())
 	_, err := service.Invite(context.Background(), InviteInput{
 		ActorUserID: owner.ID, OrganizationID: organization.ID, Email: "member@example.com", Role: RoleGuest,
@@ -87,15 +86,11 @@ func TestCollaborationSuspendsAndRestoresWithPlan(t *testing.T) {
 		t.Fatalf("accept collaboration: %v", err)
 	}
 	service := NewService(manager.Control(), manager)
-	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, organization.ID); err != nil {
-		t.Fatalf("downgrade organization: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, manager.Control(), organization.ID, "starter")
 	if _, err := service.ForUser(context.Background(), member.ID, organization.ID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("member access after downgrade error=%v, want forbidden", err)
 	}
-	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, organization.ID); err != nil {
-		t.Fatalf("restore organization plan: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, manager.Control(), organization.ID, "collector_plus")
 	resolved, err := service.ForUser(context.Background(), member.ID, organization.ID)
 	if err != nil || resolved.Role != string(RoleCollaborator) {
 		t.Fatalf("restored collaboration=%#v error=%v", resolved, err)
@@ -363,9 +358,7 @@ func createOwnerOrganization(t *testing.T, manager *platformdb.MariaDBManager, e
 	if err != nil {
 		t.Fatalf("create owner organization: %v", err)
 	}
-	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, organization.ID); err != nil {
-		t.Fatalf("set collaboration test plan: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, manager.Control(), organization.ID, "collector_plus")
 	return owner, organization
 }
 

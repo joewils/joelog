@@ -135,8 +135,14 @@ func (service *Service) Acquire(ctx context.Context, input AcquisitionInput) (Re
 	`, service.store.OrganizationID()).Scan(&lifetimeCount); err != nil {
 		return Record{}, fmt.Errorf("load organization firearm usage: %w", err)
 	}
-	if plan.LifetimeFirearmLimit > 0 && lifetimeCount >= plan.LifetimeFirearmLimit {
-		return Record{}, ErrLifetimeLimit
+	if plan.LifetimeFirearmLimit > 0 {
+		otherUsage, err := entitlements.OtherOwnedUsage(ctx, tx, plan, service.store.OrganizationID(), service.now())
+		if err != nil {
+			return Record{}, err
+		}
+		if lifetimeCount+otherUsage.LifetimeFirearmCount >= plan.LifetimeFirearmLimit {
+			return Record{}, ErrLifetimeLimit
+		}
 	}
 	if exists, err := activeBookExists(ctx, tx, service.store.OrganizationID(), normalized.BookID); err != nil {
 		return Record{}, err

@@ -237,3 +237,64 @@ func insertAdministrationUser(t *testing.T, manager *database.MariaDBManager, em
 	}
 	return userID
 }
+
+func TestSetUserPlanAppliesToOwnedCollectionsWithVersionCheck(t *testing.T) {
+	manager, service, actorID := administrationFixture(t)
+	actor := Actor{UserID: actorID, Role: RoleSuperuser}
+	ownerID := insertAdministrationUser(t, manager, "plan-owner@example.com")
+	var organizationIDs []string
+	for _, slug := range []string{"plan-one", "plan-two"} {
+		organizationID := uuid.NewString()
+		if _, err := manager.Control().Exec(`
+			INSERT INTO organizations (id, slug, display_name, time_zone, status) VALUES (?, ?, ?, 'UTC', 'active')
+		`, organizationID, slug, slug); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.Control().Exec(`INSERT INTO memberships (organization_id, user_id, role) VALUES (?, ?, 'owner')`, organizationID, ownerID); err != nil {
+			t.Fatal(err)
+		}
+		organizationIDs = append(organizationIDs, organizationID)
+	}
+
+	plan, err := service.SetUserPlan(context.Background(), actor, SetUserPlanInput{
+		UserID: ownerID, Plan: entitlements.PlanCollector, ExpectedVersion: 0, Reason: "Annual Collector purchase", RequestID: "plan-1",
+	})
+	if err != nil || plan.Version != 1 || plan.OwnedCollections != 2 || plan.Status != "active" {
+		t.Fatalf("assign plan=%+v error=%v", plan, err)
+	}
+	if _, err := service.SetUserPlan(context.Background(), actor, SetUserPlanInput{
+		UserID: ownerID, Plan: entitlements.PlanCollectorPlus, ExpectedVersion: 0, Reason: "stale",
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale plan change error=%v, want conflict", err)
+	}
+	plan, err = service.SetUserPlan(context.Background(), actor, SetUserPlanInput{
+		UserID: ownerID, Plan: entitlements.PlanCollectorPlus, Status: "canceled", CurrentPeriodEnd: "2099-01-31",
+		ExpectedVersion: 1, Reason: "Upgrade then cancel at period end", RequestID: "plan-2",
+	})
+	if err != nil || plan.Version != 2 || plan.CurrentPeriodEnd != "2099-01-31T23:59:59.999999Z" {
+		t.Fatalf("adjust plan=%+v error=%v", plan, err)
+	}
+	for _, organizationID := range organizationIDs {
+		detail, err := service.Organization(context.Background(), actor, organizationID)
+		if err != nil || detail.Plan != string(entitlements.PlanCollectorPlus) || detail.PlanStatus != "canceled" {
+			t.Fatalf("organization plan=%q status=%q error=%v", detail.Plan, detail.PlanStatus, err)
+		}
+	}
+	user, err := service.User(context.Background(), actor, ownerID)
+	if err != nil || user.Plan != string(entitlements.PlanCollectorPlus) || user.PlanVersion != 2 {
+		t.Fatalf("user plan=%q version=%d error=%v", user.Plan, user.PlanVersion, err)
+	}
+	if _, err := service.SetUserPlan(context.Background(), Actor{UserID: ownerID, Role: RoleSuperuser}, SetUserPlanInput{
+		UserID: ownerID, Plan: entitlements.PlanStarter, ExpectedVersion: 2, Reason: "self service",
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-operator plan change error=%v, want forbidden", err)
+	}
+	if _, err := service.SetUserPlan(context.Background(), actor, SetUserPlanInput{
+		UserID: ownerID, Plan: "enterprise", ExpectedVersion: 2, Reason: "invalid",
+	}); err == nil {
+		t.Fatal("expected invalid plan rejection")
+	}
+	if count, err := service.VerifyAudit(context.Background()); err != nil || count != 3 {
+		t.Fatalf("verify platform audit: count=%d error=%v", count, err)
+	}
+}

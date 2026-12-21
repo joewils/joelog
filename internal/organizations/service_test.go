@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
@@ -103,9 +104,7 @@ func TestForUserRequiresExactActiveMembership(t *testing.T) {
 	if _, err := service.ForUser(context.Background(), other.ID, organization.ID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected unrelated user denial, got %v", err)
 	}
-	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector_plus' WHERE organization_id = ?`, organization.ID); err != nil {
-		t.Fatalf("upgrade organization: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, manager.Control(), organization.ID, "collector_plus")
 	resolved, err = service.ForUser(context.Background(), owner.ID, organization.ID)
 	if err != nil || resolved.Plan != entitlements.PlanCollectorPlus {
 		t.Fatalf("resolve upgraded organization plan=%q error=%v", resolved.Plan, err)
@@ -211,4 +210,47 @@ func (failingProvisioner) ProvisionTenant(context.Context, string) error {
 func openTestManager(t *testing.T) *platformdb.MariaDBManager {
 	t.Helper()
 	return dbtest.OpenMariaDB(t)
+}
+
+func TestOwnerPlanAppliesToEveryOwnedCollection(t *testing.T) {
+	manager := openTestManager(t)
+	users := identity.NewRepository(manager.Control())
+	owner, err := users.CreateUser(context.Background(), identity.CreateUserInput{Email: "multi@example.com", DisplayName: "Multi Owner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	service := NewService(manager.Control(), manager)
+	var created []Organization
+	for _, slug := range []string{"multi-one", "multi-two", "multi-three", "multi-four"} {
+		organization, err := service.Create(context.Background(), CreateInput{OwnerUserID: owner.ID, Slug: slug, DisplayName: slug})
+		if err != nil {
+			t.Fatalf("create collection %s: %v", slug, err)
+		}
+		created = append(created, organization)
+	}
+	if _, err := manager.Control().Exec(`
+		INSERT INTO user_subscriptions (user_id, plan, status) VALUES (?, 'collector_plus', 'active')
+	`, owner.ID); err != nil {
+		t.Fatalf("assign owner plan: %v", err)
+	}
+	listed, err := service.ListForUser(context.Background(), owner.ID)
+	if err != nil || len(listed) != len(created) {
+		t.Fatalf("list owned collections: count=%d error=%v", len(listed), err)
+	}
+	for _, organization := range listed {
+		if organization.Plan != entitlements.PlanCollectorPlus {
+			t.Fatalf("collection %s plan=%q, want owner's Collector Plus", organization.Slug, organization.Plan)
+		}
+	}
+	tx, err := manager.Control().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, organization := range created {
+		plan, err := entitlements.LoadForUpdate(context.Background(), tx, organization.ID, time.Now())
+		if err != nil || !plan.CanCollaborate {
+			t.Fatalf("collection %s entitlements=%+v error=%v", organization.Slug, plan, err)
+		}
+	}
 }

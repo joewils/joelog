@@ -13,12 +13,15 @@ import (
 
 const documentRequestBytes = documents.MaxUploadBytes + 1<<20
 
+const inlineImageSecurityPolicy = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
 func (handlers *authHandlers) registerDocuments(mux *http.ServeMux) {
 	wrap := func(handler http.HandlerFunc) http.Handler {
 		return handlers.requireUser(handlers.requireVerified(handlers.requireTenant(handler)))
 	}
 	mux.Handle("POST /app/inventory/{recordID}/documents", wrap(handlers.uploadDocument))
 	mux.Handle("GET /app/documents/{documentID}/download", wrap(handlers.downloadDocument))
+	mux.Handle("GET /app/documents/{documentID}/view", wrap(handlers.viewDocument))
 }
 
 func (handlers *authHandlers) uploadDocument(response http.ResponseWriter, request *http.Request) {
@@ -57,6 +60,15 @@ func (handlers *authHandlers) uploadDocument(response http.ResponseWriter, reque
 }
 
 func (handlers *authHandlers) downloadDocument(response http.ResponseWriter, request *http.Request) {
+	handlers.serveDocument(response, request, "attachment")
+}
+
+// viewDocument lets the browser's built-in viewer display the stored PDF, JPEG, or PNG.
+func (handlers *authHandlers) viewDocument(response http.ResponseWriter, request *http.Request) {
+	handlers.serveDocument(response, request, "inline")
+}
+
+func (handlers *authHandlers) serveDocument(response http.ResponseWriter, request *http.Request, dispositionType string) {
 	service, err := requestDocumentService(handlers, request)
 	var artifact documents.Artifact
 	if err == nil {
@@ -66,11 +78,15 @@ func (handlers *authHandlers) downloadDocument(response http.ResponseWriter, req
 		http.Error(response, err.Error(), documentErrorStatus(err))
 		return
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": artifact.Filename})
+	disposition := mime.FormatMediaType(dispositionType, map[string]string{"filename": artifact.Filename})
 	if disposition == "" {
-		disposition = `attachment; filename="document"`
+		disposition = dispositionType + `; filename="document"`
 	}
 	response.Header().Set("Content-Type", artifact.ContentType)
+	if dispositionType == "inline" && strings.HasPrefix(artifact.ContentType, "image/") {
+		// Browser image viewers style the standalone image page with inline CSS.
+		response.Header().Set("Content-Security-Policy", inlineImageSecurityPolicy)
+	}
 	response.Header().Set("Content-Disposition", disposition)
 	response.Header().Set("X-Content-SHA256", artifact.SHA256)
 	response.Header().Set("Cache-Control", "private, no-store")

@@ -665,18 +665,11 @@ func setBrowserOrganizationPlan(t *testing.T, server http.Handler, slug string, 
 	if !ok {
 		t.Fatal("browser server does not expose its database manager")
 	}
-	result, err := testServer.manager.Control().Exec(`
-		UPDATE organization_subscriptions
-		SET plan = ?
-		WHERE organization_id = (SELECT id FROM organizations WHERE slug = ?)
-	`, plan, slug)
-	if err != nil {
-		t.Fatalf("set organization plan: %v", err)
+	var organizationID string
+	if err := testServer.manager.Control().QueryRow(`SELECT id FROM organizations WHERE slug = ?`, slug).Scan(&organizationID); err != nil {
+		t.Fatalf("load organization for plan: %v", err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil || rows != 1 {
-		t.Fatalf("set organization plan affected %d rows: %v", rows, err)
-	}
+	dbtest.SetOrganizationPlan(t, testServer.manager.Control(), organizationID, string(plan))
 }
 
 func registerBrowserUser(t *testing.T, server http.Handler, email, displayName string) (*http.Cookie, *http.Cookie) {

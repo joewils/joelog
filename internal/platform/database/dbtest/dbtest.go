@@ -81,3 +81,34 @@ func OpenMariaDB(t testing.TB) *platformdb.MariaDBManager {
 	})
 	return manager
 }
+
+// SetOrganizationPlan assigns plan to the organization owner's account, which
+// applies it to every collection that user owns. Organizations without an
+// owner receive a synthetic owner so plan-gated behavior can be exercised.
+func SetOrganizationPlan(t testing.TB, db *sql.DB, organizationID, plan string) {
+	t.Helper()
+	var ownerID string
+	err := db.QueryRow(`
+		SELECT user_id FROM memberships WHERE organization_id = ? AND role = 'owner'
+		ORDER BY created_at, user_id LIMIT 1
+	`, organizationID).Scan(&ownerID)
+	if err == sql.ErrNoRows {
+		ownerID = uuid.NewString()
+		if _, err := db.Exec(`INSERT INTO users (id, email, display_name) VALUES (?, ?, 'Plan Owner')`,
+			ownerID, "plan-owner-"+ownerID+"@example.test"); err != nil {
+			t.Fatalf("create plan owner: %v", err)
+		}
+		if _, err := db.Exec(`INSERT INTO memberships (organization_id, user_id, role) VALUES (?, ?, 'owner')`,
+			organizationID, ownerID); err != nil {
+			t.Fatalf("create plan owner membership: %v", err)
+		}
+	} else if err != nil {
+		t.Fatalf("load organization owner: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO user_subscriptions (user_id, plan, status) VALUES (?, ?, 'active')
+		ON DUPLICATE KEY UPDATE plan = VALUES(plan), version = version + 1
+	`, ownerID, plan); err != nil {
+		t.Fatalf("set owner plan: %v", err)
+	}
+}

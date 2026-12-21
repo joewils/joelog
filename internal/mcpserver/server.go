@@ -878,7 +878,7 @@ func mapDomainError(err error) toolEnvelope {
 		errors.Is(err, documents.ErrPlanUnavailable):
 		return denied("plan_required", "The current collection plan does not include this operation.", false)
 	case errors.Is(err, documents.ErrStorageLimit), errors.Is(err, inventory.ErrLifetimeLimit):
-		return denied("quota_exceeded", "The collection has reached its current plan allowance.", false)
+		return denied("quota_exceeded", "The collection owner has reached their plan allowance across all of their collections.", false)
 	case errors.Is(err, inventory.ErrInventoryConflict), errors.Is(err, inventory.ErrDuplicate),
 		errors.Is(err, reports.ErrAuditClosed), errors.Is(err, forms4473.ErrInvalidState),
 		errors.Is(err, organizations.ErrInvitationExists):

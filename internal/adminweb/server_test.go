@@ -205,3 +205,41 @@ func findCookie(t *testing.T, response *httptest.ResponseRecorder, name string) 
 	t.Fatalf("cookie %q not found", name)
 	return nil
 }
+
+func TestAdminAssignsUserPlanFromUserPage(t *testing.T) {
+	_, auth, service, operator := adminWebFixture(t, true)
+	if _, err := service.GrantSuperuser(context.Background(), operator.ID, "", "Initial operator", "test"); err != nil {
+		t.Fatalf("grant operator: %v", err)
+	}
+	server := NewServer(Dependencies{Service: service, SecureCookies: false, MutationsEnabled: true})
+	recoveryCode := enableAdminMFA(t, auth, operator)
+	loginPage := adminRequest(t, server, http.MethodGet, "/admin/login", nil, nil)
+	csrfCookie := findCookie(t, loginPage, "joeffl_admin_csrf")
+	login := adminRequest(t, server, http.MethodPost, "/admin/login", url.Values{
+		"csrf_token": {csrfCookie.Value}, "email": {operator.Email}, "password": {"correct horse battery staple"},
+		"mfa_code": {recoveryCode}, "return_to": {"/admin"},
+	}, []*http.Cookie{csrfCookie})
+	adminCookie := findCookie(t, login, adminSessionCookie)
+	target, err := auth.Register(context.Background(), identity.RegistrationInput{
+		Email: "plan-web@example.com", DisplayName: "Plan Web", Password: "correct horse battery staple",
+	})
+	if err != nil {
+		t.Fatalf("register target: %v", err)
+	}
+	page := adminRequest(t, server, http.MethodGet, "/admin/users/"+target.ID, nil, []*http.Cookie{adminCookie, csrfCookie})
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `action="/admin/users/`+target.ID+`/plan"`) ||
+		!strings.Contains(page.Body.String(), `name="plan_version" value="0"`) {
+		t.Fatalf("user page missing plan form: %d", page.Code)
+	}
+	updated := adminRequest(t, server, http.MethodPost, "/admin/users/"+target.ID+"/plan", url.Values{
+		"csrf_token": {csrfCookie.Value}, "confirm": {"yes"}, "reason": {"Annual plan purchase"},
+		"plan": {"collector_plus"}, "plan_status": {"active"}, "plan_version": {"0"},
+	}, []*http.Cookie{adminCookie, csrfCookie})
+	if updated.Code != http.StatusSeeOther {
+		t.Fatalf("plan update status=%d body=%s", updated.Code, updated.Body.String())
+	}
+	detail, err := service.User(context.Background(), administration.Actor{UserID: operator.ID, Role: administration.RoleSuperuser}, target.ID)
+	if err != nil || detail.Plan != "collector_plus" || detail.PlanVersion != 1 {
+		t.Fatalf("stored plan=%q version=%d error=%v", detail.Plan, detail.PlanVersion, err)
+	}
+}

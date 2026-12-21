@@ -68,9 +68,7 @@ func newArtifactFixture(t *testing.T) artifactFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector' WHERE organization_id = ?`, org.ID); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.SetOrganizationPlan(t, manager.Control(), org.ID, "collector")
 	store, err := manager.OpenTenant(context.Background(), org.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -233,10 +233,8 @@ driver supports pure-Go cross-compilation.
 make check
 make mariadb-spike
 mkdir -p dist
-CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
-  go build -trimpath -ldflags='-s -w' -o dist/joeffl ./cmd/server
-CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
-  go build -trimpath -ldflags='-s -w' -o dist/joeffl-admin ./cmd/admin
+CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/joeffl ./cmd/server
+CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/joeffl-admin ./cmd/admin
 (cd dist && shasum -a 256 joeffl joeffl-admin > SHA256SUMS)
 file dist/joeffl dist/joeffl-admin
 ```
@@ -624,6 +622,15 @@ active admin sessions when access is removed, and are recorded in the global
 hash-chained platform audit. The CLI refuses to revoke the last active super
 user. Use `revoke-superuser` immediately during operator offboarding and verify
 the platform audit afterward.
+
+Plans belong to user accounts and apply to every collection the user owns.
+Operators assign or adjust a plan from the administration console user page, or
+from the protected shell:
+
+```sh
+/home/protected/joeffl-admin \
+   set-user-plan owner@example.com collector_plus --confirm 'Annual plan purchase'
+```
 
 Create `/home/protected/run-joeffl.sh`:
 

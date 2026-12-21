@@ -251,13 +251,6 @@ func (manager *MariaDBManager) ProvisionOrganization(ctx context.Context, organi
 		return fmt.Errorf("initialize organization audit chain: %w", err)
 	}
 	if _, err := transaction.ExecContext(ctx, `
-		INSERT INTO organization_subscriptions (organization_id, plan, status)
-		VALUES (?, 'starter', 'active')
-		ON DUPLICATE KEY UPDATE organization_id = VALUES(organization_id)
-	`, organizationID); err != nil {
-		return fmt.Errorf("initialize organization subscription: %w", err)
-	}
-	if _, err := transaction.ExecContext(ctx, `
 		INSERT INTO organization_usage (organization_id)
 		VALUES (?)
 		ON DUPLICATE KEY UPDATE organization_id = VALUES(organization_id)

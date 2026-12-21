@@ -148,11 +148,11 @@ func (service *Service) ListForUser(ctx context.Context, userID string) ([]Organ
 		           WHERE om.organization_id = o.id AND om.role = 'owner'
 		           ORDER BY om.created_at, om.user_id LIMIT 1
 		       ), ''),
-		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
+		       `+entitlements.SubscriptionColumns+`,
 		       o.created_at, o.updated_at
 		FROM organizations o
 		JOIN memberships m ON m.organization_id = o.id
-		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
+		`+entitlements.OwnerSubscriptionJoin("o.id")+`
 		WHERE m.user_id = ? AND o.status = 'active'
 		ORDER BY o.display_name COLLATE utf8mb4_unicode_ci, o.id
 	`, userID)
@@ -261,7 +261,6 @@ func (service *Service) listForUserPage(ctx context.Context, userID string, orga
 		SELECT COUNT(*)
 		FROM organizations o
 		JOIN memberships m ON m.organization_id = o.id
-		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
 		WHERE m.user_id = ? AND o.status = 'active'` + filter
 	if err := service.db.QueryRowContext(ctx, countQuery, queryArgs...).Scan(&totalItems); err != nil {
 		return OrganizationPage{}, fmt.Errorf("count user organizations: %w", err)
@@ -275,11 +274,11 @@ func (service *Service) listForUserPage(ctx context.Context, userID string, orga
 		           WHERE om.organization_id = o.id AND om.role = 'owner'
 		           ORDER BY om.created_at, om.user_id LIMIT 1
 		       ), ''),
-		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
+		       ` + entitlements.SubscriptionColumns + `,
 		       o.created_at, o.updated_at
 		FROM organizations o
 		JOIN memberships m ON m.organization_id = o.id
-		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
+		` + entitlements.OwnerSubscriptionJoin("o.id") + `
 		WHERE m.user_id = ? AND o.status = 'active'` + filter + `
 		ORDER BY o.display_name COLLATE utf8mb4_unicode_ci, o.id
 		LIMIT ? OFFSET ?
@@ -333,11 +332,11 @@ func (service *Service) ForUser(ctx context.Context, userID, organizationID stri
 		           WHERE om.organization_id = o.id AND om.role = 'owner'
 		           ORDER BY om.created_at, om.user_id LIMIT 1
 		       ), ''),
-		       subscriptions.plan, subscriptions.status, COALESCE(subscriptions.current_period_end, ''),
+		       `+entitlements.SubscriptionColumns+`,
 		       o.created_at, o.updated_at
 		FROM organizations o
 		JOIN memberships m ON m.organization_id = o.id
-		JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = o.id
+		`+entitlements.OwnerSubscriptionJoin("o.id")+`
 		WHERE o.id = ? AND m.user_id = ? AND o.status = 'active'
 	`, organizationID, userID).Scan(
 		&organization.ID,

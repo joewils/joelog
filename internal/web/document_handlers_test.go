@@ -44,6 +44,35 @@ func TestDocumentUploadAndDownloadBrowserFlow(t *testing.T) {
 	if download.Header().Get("X-Content-SHA256") == "" || !bytes.Equal(download.Body.Bytes(), content) {
 		t.Fatal("unexpected private document content or digest")
 	}
+	if disposition := download.Header().Get("Content-Disposition"); disposition != `attachment; filename=transfer.pdf` {
+		t.Fatalf("expected attachment disposition, got %q", disposition)
+	}
+	viewPath := strings.TrimSuffix(downloadMatch[0], "/download") + "/view"
+	if !strings.Contains(updatedPage.Body.String(), `href="`+viewPath+`" target="_blank"`) {
+		t.Fatalf("expected attachment to open inline in a new tab, got %q", updatedPage.Body.String())
+	}
+	view := performRequest(t, fixture.server, http.MethodGet, viewPath, nil, cookies)
+	if view.Code != http.StatusOK || view.Header().Get("Content-Disposition") != `inline; filename=transfer.pdf` ||
+		view.Header().Get("Content-Type") != "application/pdf" || view.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		view.Header().Get("Cache-Control") != "private, no-store" || !bytes.Equal(view.Body.Bytes(), content) {
+		t.Fatalf("unexpected inline document response: status=%d headers=%v", view.Code, view.Header())
+	}
+	if view.Header().Get("Content-Security-Policy") != defaultSecurityPolicy {
+		t.Fatalf("expected inline PDF to keep the default policy, got %q", view.Header().Get("Content-Security-Policy"))
+	}
+	imageUpload := performMultipartUpload(t, fixture.server, recordPath+"/documents", formToken(t, updatedPage), "photo.png", "image/png", []byte("\x89PNG\r\n\x1a\nimage"), cookies)
+	if imageUpload.Code != http.StatusSeeOther {
+		t.Fatalf("expected image upload redirect, status=%d body=%q", imageUpload.Code, imageUpload.Body.String())
+	}
+	imagePage := performRequest(t, fixture.server, http.MethodGet, recordPath, nil, cookies)
+	imageMatch := regexp.MustCompile(`/app/documents/[0-9a-f-]{36}/view" target="_blank" rel="noopener">photo.png`).FindString(imagePage.Body.String())
+	if imageMatch == "" {
+		t.Fatalf("expected image view link, got %q", imagePage.Body.String())
+	}
+	imageView := performRequest(t, fixture.server, http.MethodGet, imageMatch[:strings.Index(imageMatch, `"`)], nil, cookies)
+	if imageView.Code != http.StatusOK || imageView.Header().Get("Content-Security-Policy") != inlineImageSecurityPolicy {
+		t.Fatalf("unexpected inline image response: status=%d headers=%v", imageView.Code, imageView.Header())
+	}
 
 	spoofed := performMultipartUpload(t, fixture.server, recordPath+"/documents", formToken(t, updatedPage), "spoofed.pdf", "application/pdf", []byte("plain text"), cookies)
 	if spoofed.Code != http.StatusUnprocessableEntity || !strings.Contains(spoofed.Body.String(), "document must be a PDF, JPEG, or PNG") || strings.Contains(spoofed.Body.String(), "spoofed.pdf</a>") {

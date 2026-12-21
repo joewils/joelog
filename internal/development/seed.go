@@ -234,11 +234,12 @@ func ensureOrganization(ctx context.Context, manager *database.MariaDBManager, a
 		return "", fmt.Errorf("activate development organization: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE organization_subscriptions
-		SET plan = ?, status = 'active', current_period_end = NULL, updated_at = ?
-		WHERE organization_id = ?
-	`, entitlements.PlanCollectorPlus, timestamp, organizationID); err != nil {
-		return "", fmt.Errorf("assign development organization plan: %w", err)
+		INSERT INTO user_subscriptions (user_id, plan, status, current_period_end, created_at, updated_at)
+		VALUES (?, ?, 'active', NULL, ?, ?)
+		ON DUPLICATE KEY UPDATE plan = VALUES(plan), status = 'active', current_period_end = NULL,
+		                        version = version + 1, updated_at = VALUES(updated_at)
+	`, adminID, entitlements.PlanCollectorPlus, timestamp, timestamp); err != nil {
+		return "", fmt.Errorf("assign development owner plan: %w", err)
 	}
 	for _, membership := range []struct{ userID, role string }{{adminID, "owner"}, {collaboratorID, "collaborator"}} {
 		if _, err := tx.ExecContext(ctx, `

@@ -56,11 +56,12 @@ func (service *Service) createCollection(ctx context.Context, spec collectionSpe
 		return organizationID, fmt.Errorf("activate demo organization: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE organization_subscriptions
-		SET plan = ?, status = 'active', current_period_end = NULL, updated_at = ?
-		WHERE organization_id = ?
-	`, entitlements.PlanCollectorPlus, timestamp, organizationID); err != nil {
-		return organizationID, fmt.Errorf("assign demo organization plan: %w", err)
+		INSERT INTO user_subscriptions (user_id, plan, status, current_period_end, created_at, updated_at)
+		VALUES (?, ?, 'active', NULL, ?, ?)
+		ON DUPLICATE KEY UPDATE plan = VALUES(plan), status = 'active', current_period_end = NULL,
+		                        version = version + 1, updated_at = VALUES(updated_at)
+	`, ownerID, entitlements.PlanCollectorPlus, timestamp, timestamp); err != nil {
+		return organizationID, fmt.Errorf("assign demo owner plan: %w", err)
 	}
 	for _, membership := range []struct {
 		userID string

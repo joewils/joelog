@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/joewils/joeffl/internal/auditlog"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -136,9 +137,7 @@ func TestSDKReportAndAuditWorkflows(t *testing.T) {
 	if _, err := auditlog.Verify(ctx, f.manager.Control(), f.orgID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, f.orgID); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.SetOrganizationPlan(t, f.manager.Control(), f.orgID, "starter")
 	call("report_download", report, true) // Starter retains CSV collection reports.
 	call("audit_detail", collectionReadInput{OrganizationID: f.orgID, AuditID: auditID}, true)
 	audit.Input, audit.IdempotencyKey = reportActionInput{BookID: f.bookID, Name: "After downgrade"}, "downgraded"

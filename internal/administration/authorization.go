@@ -17,6 +17,7 @@ const (
 	CapabilityUsersSuspend                Capability = "platform.users.suspend"
 	CapabilityUsersSessionsRevoke         Capability = "platform.users.sessions.revoke"
 	CapabilityUsersRecoverySend           Capability = "platform.users.recovery.send"
+	CapabilityUsersPlanManage             Capability = "platform.users.plan.manage"
 	CapabilityOrganizationsRead           Capability = "platform.organizations.read"
 	CapabilityOrganizationsSuspend        Capability = "platform.organizations.suspend"
 	CapabilityOrganizationsProvisionRetry Capability = "platform.organizations.provision.retry"
@@ -47,6 +48,7 @@ func (actor Actor) Can(capability Capability) bool {
 		CapabilityUsersSuspend,
 		CapabilityUsersSessionsRevoke,
 		CapabilityUsersRecoverySend,
+		CapabilityUsersPlanManage,
 		CapabilityOrganizationsRead,
 		CapabilityOrganizationsSuspend,
 		CapabilityOrganizationsProvisionRetry,

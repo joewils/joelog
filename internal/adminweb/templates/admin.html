@@ -92,12 +92,12 @@
     </form>
   </div>
   <div class="table-wrap"><table>
-    <thead><tr><th>User</th><th>Status</th><th>Security</th><th>Sessions</th><th>Organizations</th><th>Created</th></tr></thead>
+    <thead><tr><th>User</th><th>Status</th><th>Security</th><th>Sessions</th><th>Organizations</th><th>Plan</th><th>Created</th></tr></thead>
     <tbody>{{range .Users}}<tr>
       <td><a class="entity" href="/admin/users/{{.ID}}">{{.DisplayName}}</a><span class="secondary">{{.Email}} &middot; <span class="mono">{{shortID .ID}}</span></span></td>
       <td><span class="status {{.Status}}">{{.Status}}</span></td><td>{{if .EmailVerified}}Verified{{else}}Unverified{{end}} &middot; {{if .MFAEnabled}}MFA{{else}}No MFA{{end}}</td>
-      <td>{{.ActiveSessions}}</td><td>{{.OrganizationCount}}</td><td class="mono">{{.CreatedAt}}</td>
-    </tr>{{else}}<tr><td colspan="6" class="empty">No users matched.</td></tr>{{end}}</tbody>
+      <td>{{.ActiveSessions}}</td><td>{{.OrganizationCount}}</td><td>{{.Plan}} &middot; {{.PlanStatus}}</td><td class="mono">{{.CreatedAt}}</td>
+    </tr>{{else}}<tr><td colspan="7" class="empty">No users matched.</td></tr>{{end}}</tbody>
   </table></div>
   {{if .NextBefore}}<a class="next-page" href="/admin/users?q={{urlquery .Query}}&amp;status={{urlquery .FilterStatus}}&amp;before={{urlquery .NextBefore}}&amp;before_id={{urlquery .NextBeforeID}}">Next page</a>{{end}}
 </main>
@@ -113,6 +113,7 @@
   <section class="detail-grid">
     <div><h2>Identity and access</h2><dl>
       <dt>Email verified</dt><dd>{{if .User.EmailVerified}}Yes{{else}}No{{end}}</dd><dt>MFA enabled</dt><dd>{{if .User.MFAEnabled}}Yes{{else}}No{{end}}</dd>
+      <dt>Plan</dt><dd>{{.User.Plan}} &middot; {{.User.PlanStatus}}{{if .User.PlanPeriodEnd}} &middot; period ends <span class="mono">{{.User.PlanPeriodEnd}}</span>{{end}}<br><span class="secondary">Applies to every collection this user owns.</span></dd>
       <dt>Active sessions</dt><dd>{{.User.ActiveSessions}}</dd><dt>Created</dt><dd class="mono">{{.User.CreatedAt}}</dd><dt>Updated</dt><dd class="mono">{{.User.UpdatedAt}}</dd>
       {{if .User.SuspensionReason.Valid}}<dt>Suspension reason</dt><dd>{{.User.SuspensionReason.String}}</dd>{{end}}
     </dl></div>
@@ -123,6 +124,7 @@
     {{else}}<form method="post" action="/admin/users/{{.User.ID}}/reactivate" class="action"><h3>Reactivate sign-in</h3>{{template "action-fields-user" .}}<button type="submit">Reactivate user</button></form>{{end}}
     <form method="post" action="/admin/users/{{.User.ID}}/sessions/revoke" class="action"><h3>Revoke sessions</h3>{{template "action-fields-user" .}}<button type="submit">Revoke sessions</button></form>
     <form method="post" action="/admin/users/{{.User.ID}}/recovery" class="action"><h3>Send recovery</h3><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="version" value="{{.User.Version}}"><label>Delivery<select name="kind"><option value="password_reset">Password reset</option><option value="email_verification">Email verification</option></select></label><label>Reason<textarea name="reason" required maxlength="500"></textarea></label><label class="confirm"><input type="checkbox" name="confirm" value="yes" required> I confirm this recovery request.</label><button type="submit">Send recovery email</button></form>
+    <form method="post" action="/admin/users/{{.User.ID}}/plan" class="action"><h3>Assign plan</h3><p>Applies to every collection this user owns.</p><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="plan_version" value="{{.User.PlanVersion}}"><label>Plan<select name="plan">{{range .Plans}}<option value="{{.}}"{{if eq (print .) $.User.Plan}} selected{{end}}>{{.}}</option>{{end}}</select></label><label>Status<select name="plan_status">{{range .PlanStatuses}}<option value="{{.}}"{{if eq . $.User.PlanStatus}} selected{{end}}>{{.}}</option>{{end}}</select></label><label>Period end (optional)<input type="date" name="period_end"></label><label>Reason<textarea name="reason" required maxlength="500"></textarea></label><label class="confirm"><input type="checkbox" name="confirm" value="yes" required> I confirm this plan change.</label><button type="submit">Update plan</button></form>
   </div></section>{{end}}
   <section class="section"><h2>Recent administration</h2>{{template "event-table" .User.RecentEvents}}</section>
 </main>
@@ -146,7 +148,7 @@
     <thead><tr><th>Organization</th><th>Status</th><th>Plan</th><th>Owner</th><th>Members</th><th>Usage</th></tr></thead>
     <tbody>{{range .Organizations}}<tr>
       <td><a class="entity" href="/admin/organizations/{{.ID}}">{{.DisplayName}}</a><span class="secondary">{{.Slug}} &middot; <span class="mono">{{shortID .ID}}</span></span></td>
-      <td><span class="status {{.Status}}">{{.Status}}</span></td><td>{{if .Plan}}{{.Plan}}{{else}}Not provisioned{{end}}</td><td>{{.OwnerEmail}}</td><td>{{.MemberCount}}</td><td>{{.LifetimeFirearmCount}} records &middot; {{humanBytes .DocumentBytes}}</td>
+      <td><span class="status {{.Status}}">{{.Status}}</span></td><td>{{.Plan}}</td><td>{{.OwnerEmail}}</td><td>{{.MemberCount}}</td><td>{{.LifetimeFirearmCount}} records &middot; {{humanBytes .DocumentBytes}}</td>
     </tr>{{else}}<tr><td colspan="6" class="empty">No organizations matched.</td></tr>{{end}}</tbody>
   </table></div>
   {{if .NextBefore}}<a class="next-page" href="/admin/organizations?q={{urlquery .Query}}&amp;status={{urlquery .FilterStatus}}&amp;before={{urlquery .NextBefore}}&amp;before_id={{urlquery .NextBeforeID}}">Next page</a>{{end}}
@@ -161,7 +163,7 @@
   <div class="page-title"><div><p class="eyebrow">Organization</p><h1>{{.Organization.DisplayName}}</h1><p>{{.Organization.Slug}} &middot; <span class="mono">{{.Organization.ID}}</span></p></div><span class="status {{.Organization.Status}}">{{.Organization.Status}}</span></div>
   {{if .Notice}}<div class="alert success" role="status">Action completed.</div>{{end}}{{if .Error}}<div class="alert error" role="alert">{{.Error}}</div>{{end}}
   <section class="detail-grid">
-    <div><h2>Tenant metadata</h2><dl><dt>Owner</dt><dd>{{.Organization.OwnerEmail}}</dd><dt>Plan</dt><dd>{{if .Organization.Plan}}{{.Organization.Plan}} &middot; {{.Organization.PlanStatus}}{{else}}Not provisioned{{end}}</dd><dt>Time zone</dt><dd>{{.Organization.TimeZone}}</dd><dt>Records</dt><dd>{{.Organization.LifetimeFirearmCount}}</dd><dt>Documents</dt><dd>{{humanBytes .Organization.DocumentBytes}} committed &middot; {{humanBytes .Organization.ReservedDocumentBytes}} reserved</dd><dt>Created</dt><dd class="mono">{{.Organization.CreatedAt}}</dd>{{if .Organization.SuspensionReason.Valid}}<dt>Suspension reason</dt><dd>{{.Organization.SuspensionReason.String}}</dd>{{end}}</dl></div>
+    <div><h2>Tenant metadata</h2><dl><dt>Owner</dt><dd>{{.Organization.OwnerEmail}}</dd><dt>Plan</dt><dd>{{.Organization.Plan}} &middot; {{.Organization.PlanStatus}} <span class="secondary">(owner&rsquo;s plan)</span></dd><dt>Time zone</dt><dd>{{.Organization.TimeZone}}</dd><dt>Records</dt><dd>{{.Organization.LifetimeFirearmCount}}</dd><dt>Documents</dt><dd>{{humanBytes .Organization.DocumentBytes}} committed &middot; {{humanBytes .Organization.ReservedDocumentBytes}} reserved</dd><dt>Created</dt><dd class="mono">{{.Organization.CreatedAt}}</dd>{{if .Organization.SuspensionReason.Valid}}<dt>Suspension reason</dt><dd>{{.Organization.SuspensionReason.String}}</dd>{{end}}</dl></div>
     <div><h2>Members</h2><ul class="entity-list">{{range .Organization.Members}}<li><a href="/admin/users/{{.UserID}}">{{.DisplayName}}</a><span>{{.Role}} &middot; {{.UserStatus}}</span></li>{{else}}<li>No members</li>{{end}}</ul></div>
   </section>
   {{if .MutationsEnabled}}<section class="section"><h2>Controlled actions</h2><div class="action-grid">

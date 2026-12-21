@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joewils/joeffl/internal/administration"
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 func (handlers *handlers) showLogin(response http.ResponseWriter, request *http.Request) {
@@ -168,7 +169,7 @@ func (handlers *handlers) renderUser(response http.ResponseWriter, request *http
 	}
 	handlers.render(response, status, "admin-user", pageData{
 		Title: detail.DisplayName, CSRFToken: token, Principal: principal, User: &detail, Error: message,
-		Notice: request.URL.Query().Get("notice"),
+		Notice: request.URL.Query().Get("notice"), Plans: entitlements.Plans, PlanStatuses: entitlements.SubscriptionStatuses,
 	})
 }
 
@@ -240,6 +241,27 @@ func (handlers *handlers) requestRecovery(response http.ResponseWriter, request 
 		return
 	}
 	http.Redirect(response, request, "/admin/users/"+request.PathValue("userID")+"?notice=recovery-sent", http.StatusSeeOther)
+}
+
+func (handlers *handlers) setUserPlan(response http.ResponseWriter, request *http.Request) {
+	if !handlers.validateConfirmedAction(response, request) {
+		return
+	}
+	version, err := strconv.ParseInt(request.PostFormValue("plan_version"), 10, 64)
+	if err != nil {
+		handlers.renderUser(response, request, http.StatusUnprocessableEntity, "Invalid plan version.")
+		return
+	}
+	_, err = handlers.service.SetUserPlan(request.Context(), currentPrincipal(request.Context()).Actor, administration.SetUserPlanInput{
+		UserID: request.PathValue("userID"), Plan: entitlements.Plan(request.PostFormValue("plan")),
+		Status: request.PostFormValue("plan_status"), CurrentPeriodEnd: request.PostFormValue("period_end"),
+		ExpectedVersion: version, Reason: request.PostFormValue("reason"), RequestID: currentRequestID(request.Context()),
+	})
+	if err != nil {
+		handlers.renderUser(response, request, http.StatusUnprocessableEntity, publicActionError(err))
+		return
+	}
+	http.Redirect(response, request, "/admin/users/"+request.PathValue("userID")+"?notice=plan-updated", http.StatusSeeOther)
 }
 
 func (handlers *handlers) organizations(response http.ResponseWriter, request *http.Request) {

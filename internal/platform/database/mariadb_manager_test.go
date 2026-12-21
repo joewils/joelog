@@ -178,11 +178,8 @@ func TestMariaDBManager(t *testing.T) {
 	var entitlementCount int
 	if err := manager.DB().QueryRowContext(ctx, `
 		SELECT COUNT(*)
-		FROM organization_subscriptions subscriptions
-		JOIN organization_usage counters ON counters.organization_id = subscriptions.organization_id
-		WHERE subscriptions.organization_id IN (?, ?, ?)
-		  AND subscriptions.plan = 'starter'
-		  AND subscriptions.status = 'active'
+		FROM organization_usage counters
+		WHERE counters.organization_id IN (?, ?, ?)
 		  AND counters.lifetime_firearm_count = 0
 		  AND counters.document_bytes = 0
 		  AND counters.reserved_document_bytes = 0

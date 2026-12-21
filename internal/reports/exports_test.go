@@ -14,6 +14,7 @@ import (
 
 	"github.com/joewils/joeffl/internal/inventory"
 	"github.com/joewils/joeffl/internal/organizations"
+	"github.com/joewils/joeffl/internal/platform/database/dbtest"
 )
 
 func TestBoundBookTextFormatsMatchGoldenFixtures(t *testing.T) {
@@ -113,9 +114,7 @@ func TestQueuedExportsReconcileWithCurrentRecordsAndLockArtifacts(t *testing.T) 
 
 func TestStarterCanRequestOnlyCSVCollectionInventory(t *testing.T) {
 	fixture := newReportsFixture(t, 1)
-	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, fixture.store.OrganizationID()); err != nil {
-		t.Fatalf("set Starter plan: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, fixture.manager.Control(), fixture.store.OrganizationID(), "starter")
 	if _, err := fixture.service.RequestCollectionInventoryReport(context.Background(), fixture.book.ID, "csv", false); err != nil {
 		t.Fatalf("request Starter CSV inventory: %v", err)
 	}

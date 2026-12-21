@@ -15,6 +15,7 @@ import (
 	"github.com/joewils/joeffl/internal/demo"
 	"github.com/joewils/joeffl/internal/development"
 	"github.com/joewils/joeffl/internal/documents"
+	"github.com/joewils/joeffl/internal/entitlements"
 	"github.com/joewils/joeffl/internal/identity"
 	"github.com/joewils/joeffl/internal/platform/database"
 	"github.com/joewils/joeffl/internal/platform/storage"
@@ -156,6 +157,30 @@ func run(ctx context.Context, arguments []string) error {
 			return err
 		}
 		return writeJSON(map[string]any{"status": "revoked", "user_id": userID})
+	case "set-user-plan":
+		if len(arguments) < 5 || arguments[3] != "--confirm" {
+			return usageError()
+		}
+		manager, service, err := openAdministration(ctx)
+		if err != nil {
+			return err
+		}
+		defer manager.Close()
+		userID, err := resolveAdministrationUserID(ctx, manager, arguments[1])
+		if err != nil {
+			return err
+		}
+		plan, err := service.SetUserPlanFromConsole(ctx, administration.SetUserPlanInput{
+			UserID: userID, Plan: entitlements.Plan(arguments[2]), Status: "active",
+			Reason: strings.Join(arguments[4:], " "), RequestID: "cli",
+		})
+		if err != nil {
+			return err
+		}
+		return writeJSON(map[string]any{
+			"status": "updated", "user_id": plan.UserID, "plan": plan.Plan, "plan_status": plan.Status,
+			"owned_collections": plan.OwnedCollections,
+		})
 	case "list-superusers":
 		if len(arguments) != 1 {
 			return usageError()
@@ -320,5 +345,5 @@ func writeJSON(value any) error {
 }
 
 func usageError() error {
-	return errors.New("usage: joeffl-admin migrate | seed-development | seed-demo | reset-demo | verify-audit <organization-id> | verify-platform-audit | list-superusers | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason> | revoke-mcp-grants --confirm <reason> | import-mcp-client --confirm <reason> | disable-mcp-client <client-id> --confirm <reason> | cleanup-mcp-clients --confirm <reason>")
+	return errors.New("usage: joeffl-admin migrate | seed-development | seed-demo | reset-demo | verify-audit <organization-id> | verify-platform-audit | list-superusers | set-user-plan <user-id-or-email> <starter|collector|collector_plus> --confirm <reason> | grant-superuser <user-id-or-email> --confirm <reason> | revoke-superuser <user-id-or-email> --confirm <reason> | revoke-mcp-grants --confirm <reason> | import-mcp-client --confirm <reason> | disable-mcp-client <client-id> --confirm <reason> | cleanup-mcp-clients --confirm <reason>")
 }

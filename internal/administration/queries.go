@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 type Dashboard struct {
@@ -40,6 +42,8 @@ type UserSummary struct {
 	MFAEnabled        bool
 	ActiveSessions    int64
 	OrganizationCount int64
+	Plan              string
+	PlanStatus        string
 	CreatedAt         string
 	UpdatedAt         string
 	Version           int64
@@ -58,6 +62,8 @@ type UserDetail struct {
 	UserSummary
 	SuspendedAt      sql.NullString
 	SuspensionReason sql.NullString
+	PlanPeriodEnd    string
+	PlanVersion      int64
 	Memberships      []Membership
 	RecentEvents     []AuditEvent
 }
@@ -140,8 +146,10 @@ func (service *Service) ListUsers(ctx context.Context, actor Actor, query, statu
 		       EXISTS (SELECT 1 FROM mfa_methods WHERE user_id = users.id AND confirmed_at IS NOT NULL),
 		       (SELECT COUNT(*) FROM sessions WHERE user_id = users.id AND revoked_at IS NULL AND expires_at > UNIX_TIMESTAMP()),
 		       (SELECT COUNT(*) FROM memberships WHERE user_id = users.id),
+		       COALESCE(subscriptions.plan, 'starter'), COALESCE(subscriptions.status, 'active'),
 		       users.created_at, users.updated_at, users.version
 		FROM users
+		LEFT JOIN user_subscriptions subscriptions ON subscriptions.user_id = users.id
 		WHERE (
 			? = '' OR users.id = ? OR users.email = LOWER(?)
 			OR LEFT(users.display_name, CHAR_LENGTH(?)) COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
@@ -159,7 +167,7 @@ func (service *Service) ListUsers(ctx context.Context, actor Actor, query, statu
 	for rows.Next() {
 		var user UserSummary
 		if err := rows.Scan(&user.ID, &user.Email, &user.DisplayName, &user.Status, &user.EmailVerified,
-			&user.MFAEnabled, &user.ActiveSessions, &user.OrganizationCount, &user.CreatedAt,
+			&user.MFAEnabled, &user.ActiveSessions, &user.OrganizationCount, &user.Plan, &user.PlanStatus, &user.CreatedAt,
 			&user.UpdatedAt, &user.Version); err != nil {
 			return nil, fmt.Errorf("scan administration user: %w", err)
 		}
@@ -182,10 +190,15 @@ func (service *Service) User(ctx context.Context, actor Actor, userID string) (U
 		       EXISTS (SELECT 1 FROM mfa_methods WHERE user_id = users.id AND confirmed_at IS NOT NULL),
 		       (SELECT COUNT(*) FROM sessions WHERE user_id = users.id AND revoked_at IS NULL AND expires_at > UNIX_TIMESTAMP()),
 		       (SELECT COUNT(*) FROM memberships WHERE user_id = users.id),
+		       COALESCE(subscriptions.plan, 'starter'), COALESCE(subscriptions.status, 'active'),
+		       COALESCE(subscriptions.current_period_end, ''), COALESCE(subscriptions.version, 0),
 		       users.created_at, users.updated_at, users.version, users.suspended_at, users.suspension_reason
-		FROM users WHERE users.id = ?
+		FROM users
+		LEFT JOIN user_subscriptions subscriptions ON subscriptions.user_id = users.id
+		WHERE users.id = ?
 	`, userID).Scan(&detail.ID, &detail.Email, &detail.DisplayName, &detail.Status, &detail.EmailVerified,
-		&detail.MFAEnabled, &detail.ActiveSessions, &detail.OrganizationCount, &detail.CreatedAt,
+		&detail.MFAEnabled, &detail.ActiveSessions, &detail.OrganizationCount, &detail.Plan, &detail.PlanStatus,
+		&detail.PlanPeriodEnd, &detail.PlanVersion, &detail.CreatedAt,
 		&detail.UpdatedAt, &detail.Version, &detail.SuspendedAt, &detail.SuspensionReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserDetail{}, ErrNotFound
@@ -234,7 +247,7 @@ func (service *Service) ListOrganizations(ctx context.Context, actor Actor, quer
 	limit = boundedLimit(limit)
 	rows, err := service.db.QueryContext(ctx, `
 		SELECT organizations.id, organizations.slug, organizations.display_name, organizations.time_zone,
-		       organizations.status, COALESCE(subscriptions.plan, ''), COALESCE(subscriptions.status, ''),
+		       organizations.status, COALESCE(subscriptions.plan, 'starter'), COALESCE(subscriptions.status, 'active'),
 		       COALESCE((
 				SELECT MIN(users.email) FROM memberships
 				JOIN users ON users.id = memberships.user_id
@@ -245,7 +258,7 @@ func (service *Service) ListOrganizations(ctx context.Context, actor Actor, quer
 		       COALESCE(usage_counters.reserved_document_bytes, 0), organizations.created_at, organizations.updated_at,
 		       organizations.version
 		FROM organizations
-		LEFT JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = organizations.id
+		`+entitlements.OwnerSubscriptionJoin("organizations.id")+`
 		LEFT JOIN organization_usage usage_counters ON usage_counters.organization_id = organizations.id
 		WHERE (
 			? = '' OR organizations.id = ? OR organizations.slug = LOWER(?)
@@ -291,7 +304,7 @@ func (service *Service) Organization(ctx context.Context, actor Actor, organizat
 	var detail OrganizationDetail
 	err := service.db.QueryRowContext(ctx, `
 		SELECT organizations.id, organizations.slug, organizations.display_name, organizations.time_zone,
-		       organizations.status, COALESCE(subscriptions.plan, ''), COALESCE(subscriptions.status, ''),
+		       organizations.status, COALESCE(subscriptions.plan, 'starter'), COALESCE(subscriptions.status, 'active'),
 		       COALESCE((SELECT MIN(users.email) FROM memberships JOIN users ON users.id = memberships.user_id
 		                 WHERE memberships.organization_id = organizations.id AND memberships.role = 'owner'), ''),
 		       (SELECT COUNT(*) FROM memberships WHERE organization_id = organizations.id),
@@ -299,7 +312,7 @@ func (service *Service) Organization(ctx context.Context, actor Actor, organizat
 		       COALESCE(usage_counters.reserved_document_bytes, 0), organizations.created_at, organizations.updated_at,
 		       organizations.version, organizations.suspended_at, organizations.suspension_reason
 		FROM organizations
-		LEFT JOIN organization_subscriptions subscriptions ON subscriptions.organization_id = organizations.id
+		`+entitlements.OwnerSubscriptionJoin("organizations.id")+`
 		LEFT JOIN organization_usage usage_counters ON usage_counters.organization_id = organizations.id
 		WHERE organizations.id = ?
 	`, organizationID).Scan(&detail.ID, &detail.Slug, &detail.DisplayName, &detail.TimeZone, &detail.Status,

@@ -267,7 +267,11 @@ func (service *Service) reserveStorage(ctx context.Context, reservationID string
 			return fmt.Errorf("reconcile expired document reservations: %w", err)
 		}
 	}
-	if committedBytes+reservedBytes+byteSize > plan.DocumentByteLimit {
+	otherUsage, err := entitlements.OtherOwnedUsage(ctx, tx, plan, service.store.OrganizationID(), now)
+	if err != nil {
+		return err
+	}
+	if committedBytes+reservedBytes+otherUsage.DocumentBytes+otherUsage.ReservedDocumentBytes+byteSize > plan.DocumentByteLimit {
 		return ErrStorageLimit
 	}
 	if _, err := tx.ExecContext(ctx, `

@@ -13,8 +13,8 @@
 <body class="flex min-h-screen flex-col bg-stone-100 font-sans text-zinc-950 antialiased">
   <main class="mx-auto w-full max-w-2xl flex-1 px-5 py-12">
     <a class="font-serif text-2xl font-semibold" href="/app">JoeLog</a>
-    <h1 class="mt-8 text-3xl font-semibold">Create your collection</h1>
-    <p class="mt-2 text-zinc-600">Give your firearm collection a private record and an isolated storage boundary.</p>
+    <h1 class="mt-8 text-3xl font-semibold">Create a collection</h1>
+    <p class="mt-2 text-zinc-600">Give each firearm collection a private record and an isolated storage boundary. You can create as many collections as you need; your plan applies to every collection you own.</p>
     <section class="mt-8 border border-zinc-300 bg-white p-6 shadow-[6px_6px_0_#18181b] sm:p-8">
       {{if .Error}}<p class="mb-5 border-l-4 border-red-600 bg-red-50 p-3 text-sm text-red-900" role="alert">{{.Error}}</p>{{end}}
       <form method="post" action="/organizations" class="space-y-5">

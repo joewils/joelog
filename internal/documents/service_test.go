@@ -117,15 +117,11 @@ func TestUploadRejectsSpoofedContentBeforePublication(t *testing.T) {
 func TestUploadEnforcesPlanAndStorageLimit(t *testing.T) {
 	fixture := newDocumentsFixture(t, documentsOrganizationID)
 	content := []byte("%PDF-1.4\nlimited attachment\n%%EOF")
-	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, documentsOrganizationID); err != nil {
-		t.Fatalf("set Starter plan: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, fixture.manager.Control(), documentsOrganizationID, "starter")
 	if _, err := fixture.service.Upload(context.Background(), UploadInput{FirearmID: fixture.firearm.ID, Filename: "starter.pdf", Content: content}); !errors.Is(err, ErrPlanUnavailable) {
 		t.Fatalf("Starter upload error=%v, want plan denial", err)
 	}
-	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector' WHERE organization_id = ?`, documentsOrganizationID); err != nil {
-		t.Fatalf("set Collector plan: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, fixture.manager.Control(), documentsOrganizationID, "collector")
 	if _, err := fixture.manager.Control().Exec(`UPDATE organization_usage SET document_bytes = ? WHERE organization_id = ?`, entitlements.CollectorDocumentBytes-int64(len(content))+1, documentsOrganizationID); err != nil {
 		t.Fatalf("set Collector storage usage: %v", err)
 	}
@@ -208,9 +204,7 @@ func TestDowngradePreservesExistingDocumentDownload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload before downgrade: %v", err)
 	}
-	if _, err := fixture.manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'starter' WHERE organization_id = ?`, documentsOrganizationID); err != nil {
-		t.Fatalf("downgrade organization: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, fixture.manager.Control(), documentsOrganizationID, "starter")
 	artifact, err := fixture.service.Download(context.Background(), document.ID)
 	if err != nil || artifact.ID != document.ID {
 		t.Fatalf("download after downgrade: artifact=%#v error=%v", artifact.Document, err)
@@ -264,9 +258,7 @@ func newDocumentsFixtureWithManager(t *testing.T, manager *platformdb.MariaDBMan
 	if err := manager.ProvisionTenant(context.Background(), organizationID); err != nil {
 		t.Fatalf("provision tenant: %v", err)
 	}
-	if _, err := manager.Control().Exec(`UPDATE organization_subscriptions SET plan = 'collector' WHERE organization_id = ?`, organizationID); err != nil {
-		t.Fatalf("set document test plan: %v", err)
-	}
+	dbtest.SetOrganizationPlan(t, manager.Control(), organizationID, "collector")
 	store, err := manager.OpenTenant(context.Background(), organizationID)
 	if err != nil {
 		t.Fatalf("open tenant: %v", err)
@@ -301,4 +293,60 @@ func newDocumentsFixtureWithManager(t *testing.T, manager *platformdb.MariaDBMan
 		t.Fatalf("create document service: %v", err)
 	}
 	return documentsFixture{manager: manager, store: store, objects: objects, service: service, firearm: firearm}
+}
+
+func TestStorageLimitSpansOwnerCollections(t *testing.T) {
+	fixture := newDocumentsFixture(t, documentsOrganizationID)
+	content := []byte("%PDF-1.4\nshared quota attachment\n%%EOF")
+	db := fixture.manager.Control()
+	var ownerID string
+	if err := db.QueryRow(`SELECT user_id FROM memberships WHERE organization_id = ? AND role = 'owner'`, documentsOrganizationID).Scan(&ownerID); err != nil {
+		t.Fatalf("load fixture owner: %v", err)
+	}
+	siblingID := uuid.NewString()
+	if _, err := db.Exec(`INSERT INTO organizations (id, slug, display_name, status) VALUES (?, 'documents-sibling', 'Sibling', 'active')`, siblingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.manager.ProvisionTenant(context.Background(), siblingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memberships (organization_id, user_id, role) VALUES (?, ?, 'owner')`, siblingID, ownerID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Exec(`UPDATE organization_usage SET document_bytes = ? WHERE organization_id = ?`, entitlements.CollectorDocumentBytes-int64(len(content))+1, siblingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.Upload(context.Background(), UploadInput{FirearmID: fixture.firearm.ID, Filename: "over.pdf", Content: content}); !errors.Is(err, ErrStorageLimit) {
+		t.Fatalf("upload over combined quota error=%v, want storage denial", err)
+	}
+
+	// Expired reservations in another collection do not consume the shared quota.
+	if _, err := db.Exec(`UPDATE organization_usage SET document_bytes = 0, reserved_document_bytes = ? WHERE organization_id = ?`, entitlements.CollectorDocumentBytes, siblingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO document_storage_reservations (organization_id, id, byte_size, expires_at) VALUES (?, ?, ?, '2000-01-01T00:00:00Z')`, siblingID, uuid.NewString(), entitlements.CollectorDocumentBytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.Upload(context.Background(), UploadInput{FirearmID: fixture.firearm.ID, Filename: "fits.pdf", Content: content}); err != nil {
+		t.Fatalf("upload within combined quota: %v", err)
+	}
+
+	// Collections owned by someone else never count toward this owner's quota.
+	if _, err := db.Exec(`DELETE FROM document_storage_reservations WHERE organization_id = ?`, siblingID); err != nil {
+		t.Fatal(err)
+	}
+	otherOwner := uuid.NewString()
+	if _, err := db.Exec(`INSERT INTO users (id, email, display_name) VALUES (?, 'other-owner@example.test', 'Other')`, otherOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE memberships SET user_id = ? WHERE organization_id = ?`, otherOwner, siblingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE organization_usage SET document_bytes = ?, reserved_document_bytes = 0 WHERE organization_id = ?`, entitlements.CollectorDocumentBytes, siblingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.Upload(context.Background(), UploadInput{FirearmID: fixture.firearm.ID, Filename: "independent.pdf", Content: content}); err != nil {
+		t.Fatalf("unrelated owner's usage blocked upload: %v", err)
+	}
 }

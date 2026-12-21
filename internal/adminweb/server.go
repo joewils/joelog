@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/joewils/joeffl/internal/administration"
+	"github.com/joewils/joeffl/internal/entitlements"
 )
 
 //go:embed templates/*.html static
@@ -70,6 +71,8 @@ type pageData struct {
 	Organizations    []administration.OrganizationSummary
 	Organization     *administration.OrganizationDetail
 	Events           []administration.AuditEvent
+	Plans            []entitlements.Plan
+	PlanStatuses     []string
 	MutationsEnabled bool
 }
 
@@ -114,6 +117,7 @@ func NewServer(dependencies Dependencies) http.Handler {
 	mux.Handle("POST /admin/users/{userID}/reactivate", handlers.mutation(http.HandlerFunc(handlers.reactivateUser)))
 	mux.Handle("POST /admin/users/{userID}/sessions/revoke", handlers.mutation(http.HandlerFunc(handlers.revokeUserSessions)))
 	mux.Handle("POST /admin/users/{userID}/recovery", handlers.mutation(http.HandlerFunc(handlers.requestRecovery)))
+	mux.Handle("POST /admin/users/{userID}/plan", handlers.mutation(http.HandlerFunc(handlers.setUserPlan)))
 	mux.Handle("GET /admin/organizations", handlers.requireAdmin(http.HandlerFunc(handlers.organizations)))
 	mux.Handle("GET /admin/organizations/{organizationID}", handlers.requireAdmin(http.HandlerFunc(handlers.organization)))
 	mux.Handle("POST /admin/organizations/{organizationID}/suspend", handlers.mutation(http.HandlerFunc(handlers.suspendOrganization)))
