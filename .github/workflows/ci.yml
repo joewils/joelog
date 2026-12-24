@@ -43,6 +43,9 @@ jobs:
       - name: Check generated MCP help
         run: go run ./cmd/mcp-help-gen -check
 
+      - name: Download GeoLite2 database
+        run: make geoip
+
       - name: Vet Go packages
         run: go vet ./...
 

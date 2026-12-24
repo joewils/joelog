@@ -1,10 +1,12 @@
 #!/bin/sh
-# Refresh the embedded GeoLite2-Country database from the P3TERX mirror.
+# Download the GeoLite2-Country database from the P3TERX mirror.
 #
 # The database is embedded into the binary at build time (see
-# internal/platform/geoip). Run this script to update it, then commit the
-# refreshed file and rebuild a release. GeoLite2 updates roughly weekly; a
-# monthly refresh is adequate for JoeLog's coarse country gate.
+# internal/platform/geoip). `make geoip` runs this only when the file is
+# missing; run it directly to refresh, then rebuild a release. Never commit the
+# database: it is MaxMind GeoLite Data under the GeoLite EULA and CC BY-SA 4.0,
+# not JoeLog's O'Saasy license. MaxMind's EULA requires replacing a database
+# within 30 days of a newer release, so refresh at least monthly.
 #
 # Supply-chain note: this pulls from a third-party mirror, not MaxMind directly.
 # The printed SHA-256 checksum should be recorded in the release notes.
@@ -45,4 +47,4 @@ fi
 
 echo "Updated ${DEST} (${size} bytes)"
 echo "SHA-256: ${checksum}"
-echo "Commit the refreshed database and rebuild a release."
+echo "Rebuild a release to embed the refreshed database. Do not commit it."

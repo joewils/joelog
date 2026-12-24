@@ -226,12 +226,13 @@ site filesystem.
 ## Build the FreeBSD applications
 
 Build from a clean, tested checkout on a trusted workstation. Generate web
-assets before compilation because they are embedded in the binary. The MariaDB
-driver supports pure-Go cross-compilation.
+assets and download the GeoLite2 database before compilation because both are
+embedded in the binary. The MariaDB driver supports pure-Go cross-compilation.
 
 ```sh
 make check
 make mariadb-spike
+make geoip
 mkdir -p dist
 CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/joeffl ./cmd/server
 CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/joeffl-admin ./cmd/admin
@@ -590,16 +591,20 @@ from a trusted peer are honored. Verify the proxy's forwarded header behavior
 with log-only observation before enforcing. `GEOIP_FAIL_OPEN=true` keeps the
 service available if the embedded database fails to load.
 
-The database is embedded at build time. Refresh it periodically (roughly
-monthly) on a trusted workstation, then rebuild and redeploy:
+The database is embedded at build time but is not committed: it is MaxMind
+GeoLite Data under the GeoLite EULA and CC BY-SA 4.0, not JoeLog's O'Saasy
+license. `make geoip` downloads it when missing. A binary built without it logs
+`geoip database was not embedded` at startup and, with `GEOIP_FAIL_OPEN=true`,
+serves without country blocking. MaxMind requires replacing old databases within
+30 days of a new release, so refresh at least monthly on a trusted workstation,
+then rebuild and redeploy:
 
 ```sh
 sh scripts/update-geoip.sh
 ```
 
-Record the printed SHA-256 checksum with the build. GeoLite2 data includes
-MaxMind attribution requirements; keep the attribution on the public technology
-or security page.
+Record the printed SHA-256 checksum with the build. Keep the MaxMind attribution
+on the public technology page.
 
 Before granting platform access, the operator must create a normal JoeLog
 account, verify its email address, and enable MFA. Bootstrap at least two named

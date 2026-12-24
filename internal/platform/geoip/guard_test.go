@@ -1,17 +1,27 @@
 package geoip
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
-func TestResolverEmbeddedDatabaseResolvesUS(t *testing.T) {
+func openEmbeddedResolver(t *testing.T) *Resolver {
+	t.Helper()
 	resolver, err := NewResolver()
+	if errors.Is(err, ErrDatabaseNotEmbedded) {
+		t.Skip("GeoLite2 database not downloaded; run make geoip")
+	}
 	if err != nil {
 		t.Fatalf("open embedded database: %v", err)
 	}
+	return resolver
+}
+
+func TestResolverEmbeddedDatabaseResolvesUS(t *testing.T) {
+	resolver := openEmbeddedResolver(t)
 	defer resolver.Close()
 
 	country, err := resolver.CountryISO(net.ParseIP("8.8.8.8"))
@@ -24,10 +34,7 @@ func TestResolverEmbeddedDatabaseResolvesUS(t *testing.T) {
 }
 
 func TestResolverPrivateAddressHasNoCountry(t *testing.T) {
-	resolver, err := NewResolver()
-	if err != nil {
-		t.Fatalf("open embedded database: %v", err)
-	}
+	resolver := openEmbeddedResolver(t)
 	defer resolver.Close()
 
 	country, err := resolver.CountryISO(net.ParseIP("10.1.2.3"))

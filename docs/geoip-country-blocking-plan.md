@@ -87,8 +87,10 @@ on `freebsd/amd64`).
 
 ### 4.2 Packaging and refresh
 
-**Embed the database at build time.** Vendor the `.mmdb` into the repo at
-`internal/platform/geoip/data/GeoLite2-Country.mmdb` and load it with `go:embed`.
+**Embed the database at build time.** Download the `.mmdb` to
+`internal/platform/geoip/data/GeoLite2-Country.mmdb` (`make geoip`) and load it with
+`go:embed`. Don't commit it: the MaxMind GeoLite EULA restricts disclosure to third
+parties, and the data is CC BY-SA 4.0, not JoeLog's O'Saasy license.
 This gives no runtime file dependency, an atomic artifact with the binary, and a
 clean fit with the existing immutable `releases/` layout. The trade-off is that a
 database refresh requires a rebuild and redeploy, which is acceptable given the
@@ -97,7 +99,7 @@ or a documented, isolated refresh commit).
 
 Provide a refresh script `scripts/update-geoip.sh` that downloads the country DB,
 verifies its checksum, and writes it into the embed path
-(`internal/platform/geoip/data/GeoLite2-Country.mmdb`) for commit. GeoLite2 updates
+(`internal/platform/geoip/data/GeoLite2-Country.mmdb`), which `.gitignore` excludes. GeoLite2 updates
 roughly weekly; a monthly refresh-and-rebuild is adequate for this use case.
 
 ## 5. New package: `internal/platform/geoip`

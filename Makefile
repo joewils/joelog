@@ -1,5 +1,6 @@
-.PHONY: accessibility assets build check dev lint mariadb-spike mariadb-test preview-capture security setup test
+.PHONY: accessibility assets build check dev geoip lint mariadb-spike mariadb-test preview-capture security setup test
 
+GEOIP_DB := internal/platform/geoip/data/GeoLite2-Country.mmdb
 GO_LINK_FLAGS :=
 CODE_SIGN := true
 
@@ -12,11 +13,15 @@ setup:
 	npm ci
 	npm run build
 	go mod download
+	$(MAKE) geoip
 
 assets:
 	npm run build
 
-build: assets
+geoip:
+	test -f $(GEOIP_DB) || sh scripts/update-geoip.sh
+
+build: assets geoip
 	mkdir -p bin
 	go build $(GO_LINK_FLAGS) -o bin/joeffl ./cmd/server
 	go build $(GO_LINK_FLAGS) -o bin/joeffl-admin ./cmd/admin

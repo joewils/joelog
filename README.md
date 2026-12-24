@@ -81,6 +81,7 @@ make assets        # Build Tailwind and copy HTMX locally
 make test          # Run all Go tests against disposable MariaDB 11.8
 make lint          # Run Go static analysis
 make check         # Build assets, vet, and test
+make geoip         # Download the GeoLite2 country database if missing
 make build         # Build bin/joeffl and bin/joeffl-admin
 make mariadb-spike # Verify tenant schema and transactions against MariaDB 11.8
 make security      # Audit Node and Go dependencies
@@ -128,3 +129,11 @@ required workflow and current blocker.
 ## Compliance status
 
 JoeLog is not currently an ATF-compliant electronic record system and must not be used as one. The built-in Form 4473 definition is explicitly versioned as an unapproved implementation draft. Milestone 6 software is implemented but remains blocked on independent legal/compliance approval and a dedicated security assessment. Milestone 2 remains blocked on review by a firearms-compliance specialist, and Milestone 4 remains blocked on independent security review, penetration testing, a production restore drill, and a WCAG 2.2 AA audit. Compliance claims also require current legal review and validated operational procedures described in the plan.
+
+## License
+
+JoeLog is licensed under the [O'Saasy License](LICENSE.md): MIT-style terms,
+except that no one may offer it to third parties as a competing hosted or SaaS
+product. Third-party components keep their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The GeoLite2 database is not
+part of this repository or this license.

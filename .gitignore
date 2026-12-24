@@ -7,3 +7,4 @@ node_modules/
 tmp/
 var/
 dist/
+internal/platform/geoip/data/*.mmdb

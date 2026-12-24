@@ -1,23 +1,34 @@
 // Package geoip provides coarse, country-level source filtering for inbound
 // HTTP requests using an embedded MaxMind GeoLite2-Country database.
 //
-// The database is embedded at build time (see data/GeoLite2-Country.mmdb) and
-// refreshed with scripts/update-geoip.sh. Lookups are country-only; the package
-// intentionally exposes no city, ASN, or coordinate data.
+// The database is downloaded by scripts/update-geoip.sh (`make geoip`) into
+// data/GeoLite2-Country.mmdb and embedded at build time. It is licensed by
+// MaxMind under separate terms and must not be committed. Lookups are
+// country-only; the package intentionally exposes no city, ASN, or coordinate
+// data.
 package geoip
 
 import (
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"time"
 
 	"github.com/oschwald/maxminddb-golang"
 )
 
-//go:embed data/GeoLite2-Country.mmdb
-var embeddedCountryDB []byte
+const embeddedCountryDBPath = "data/GeoLite2-Country.mmdb"
+
+// data/README.md is tracked so this pattern matches even when the database
+// has not been downloaded.
+//
+//go:embed data/*
+var embeddedData embed.FS
+
+// ErrDatabaseNotEmbedded reports a binary built without running `make geoip`.
+var ErrDatabaseNotEmbedded = errors.New("geoip database was not embedded at build time; run make geoip and rebuild")
 
 // Resolver answers ISO country-code lookups from a MaxMind country database.
 type Resolver struct {
@@ -26,7 +37,14 @@ type Resolver struct {
 
 // NewResolver opens the database embedded at build time.
 func NewResolver() (*Resolver, error) {
-	return NewResolverFromBytes(embeddedCountryDB)
+	database, err := embeddedData.ReadFile(embeddedCountryDBPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrDatabaseNotEmbedded
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read embedded country database: %w", err)
+	}
+	return NewResolverFromBytes(database)
 }
 
 // NewResolverFromBytes opens a country database from raw .mmdb bytes.
